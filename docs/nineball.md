@@ -54,6 +54,9 @@ own longer one while you aim, from the same fitted simulation as the computer's 
   native; VISE's list has no line native), `[aim] spacing` apart (0.22 m) with a light smaller than that,
   fading with distance, no more than 80 a tick, at `[aim] brightness`. Three failed calls in a row and it
   is off for the session.
+- **The overhead camera leaves by itself** (`[camera] exit_on_shot`): at once on a pot (the pocket
+  detection above) and when the shot ends (a miss, the turn passing). It tells the camera feature
+  through src\PoolPlus.cpp and the view goes off.
 - It runs in 8-ball games too, as long as the 9-ball feature is on (it is what reads the table), and
   only while your cue is active and the game lets you aim, with no shot in progress. `aim:` lines in
   `vise.log` show the heading and power it read each second while aiming.

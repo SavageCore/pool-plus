@@ -15,6 +15,7 @@
 //             key = 0           a keyboard virtual-key code that also works, 0 = none
 //             button = r3       r3 or l3
 //             flip = 0          1 turns the view round, end for end
+//             exit_on_shot = 1  leave the overhead view when a shot is over (or a ball goes down)
 //             table_models = 0x85D0327384C390FC   pool table models taken without measuring (comma-
 //                               separated 64-bit model keys); any other table counts if it has a pool
 //                               table's size and shape; any = every table-like object
@@ -61,7 +62,8 @@ float g_height = 2.25f, g_tableFov = 48.0f, g_tableDrop = 0.24f, g_nearClip = 1.
 int g_key = 0;
 std::vector<uint64_t> g_tableModels{0x85D0327384C390FCull};  // the bar's pool table
 bool g_anyTable = false;
-bool g_flip = false;  // turn the fixed view round, end for end
+bool g_flip = false;     // turn the fixed view round, end for end
+bool g_exitOnShot = true; // [camera] exit_on_shot: leave the overhead view when a shot is over (or a ball goes down)
 BYTE g_dsMask = 0x80;          // DualSense buttons byte: L3 0x40, R3 0x80
 WORD g_xiMask = XINPUT_GAMEPAD_RIGHT_THUMB;
 
@@ -89,6 +91,7 @@ void loadSettings() {
     GetPrivateProfileStringW(L"camera", L"button", L"r3", btn, 16, ini.c_str());
     if (_wcsicmp(btn, L"l3") == 0) { g_dsMask = 0x40; g_xiMask = XINPUT_GAMEPAD_LEFT_THUMB; }
     g_flip = GetPrivateProfileIntW(L"camera", L"flip", 0, ini.c_str()) != 0;
+    g_exitOnShot = GetPrivateProfileIntW(L"camera", L"exit_on_shot", 1, ini.c_str()) != 0;
     wchar_t models[512];
     GetPrivateProfileStringW(L"camera", L"table_models", L"", models, 512, ini.c_str());
     if (_wcsicmp(models, L"any") == 0) {
@@ -450,6 +453,13 @@ void attach(const vise::Host& api, HMODULE module, const std::wstring& ini) {
 void VISE_CALL tick(void* user, double dt) { onTick(user, dt); }
 
 int key() { return g_key; }
+
+void shotOver() {
+    if (!g_exitOnShot || !g_on) return;
+    g_on = false;
+    if (g_inv.ready()) stopOverhead();  // from a tick: hand the game's camera back
+    logLine("Pool+ camera: the shot is over: the overhead view is off");
+}
 
 void stop() {
     // From a tick, where natives can be called: hand the game's camera back first.

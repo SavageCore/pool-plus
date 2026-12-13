@@ -22,6 +22,8 @@ void attach(const vise::Host& host, HMODULE module, const std::wstring& ini);
 void VISE_CALL tick(void* user, double dt);
 // The extra keyboard key ([camera] key), 0 = none.
 int key();
+// A shot ended or a ball went down ([camera] exit_on_shot): leave the overhead view, if it is on.
+void shotOver();
 // Switch the feature off from a tick (natives allowed): the game's camera back, then detach().
 void stop();
 // From the plugin's shutdown (no natives): close the pad, forget the host.

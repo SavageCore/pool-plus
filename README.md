@@ -81,7 +81,10 @@ Remove the old plugins: Pool+ replaces both.
   works too; `button = l3` switches to the left stick, and `key` adds a keyboard key (`B` by default).
 - **Toggle.** One press turns it on, the next turns it off. While on, it steps aside for the minigame's own
   shot camera and comes back when that ends, and it turns off by itself if you walk away.
-
+- **It leaves when the shot is over.** With `exit_on_shot` (default on), a ball going into a pocket turns
+  the overhead view off at once, and the end of the shot (a miss, the turn passing) turns it off too, so
+  you line up the next shot from the normal camera. It needs the 9-ball feature on: that is the part
+  that watches the balls.
 - **Finding the table.** On the press, the plugin works out where the game camera's view meets the table
   surface and casts a ray straight down there. The object it hits gives the table's centre, surface height
   and heading; balls are skipped. The camera goes above the middle of the table's top, turned so the rails
@@ -159,6 +162,7 @@ Read when the game starts. Pool+'s copy of the file has comments on every key.
 | `key` | `0x42` | Extra keyboard key as a virtual-key code (`0x42` = B), `0` = none |
 | `button` | `r3` | Which stick click toggles the view: `r3` or `l3` |
 | `flip` | `0` | `1` turns the view round, end for end |
+| `exit_on_shot` | `1` | The view goes off by itself when a shot is over (a pot, a miss, the turn passing); needs the 9-ball feature on: it is what watches the balls |
 | `table_models` | `0x85D0327384C390FC` | Pool table models taken without measuring (64-bit model keys, comma-separated); `any` = any table |
 
 **9-ball:**

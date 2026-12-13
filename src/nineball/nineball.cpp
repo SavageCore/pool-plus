@@ -1419,6 +1419,7 @@ Snap g_baseline;                    // the game's own layout: where 8-ball goes 
 
 // the shot in progress
 bool g_inShot, g_shotMoved, g_leftRack;
+bool g_camExitPending;              // a ball went down or a shot ended: the camera leaves the overhead view (takeCamExit)
 ULONGLONG g_shotStart, g_lastMove, g_lastCueLog, g_lastDriftLog;
 int g_shots;                        // shots seen in this game
 bool g_sawShot;
@@ -1757,6 +1758,10 @@ ShotEvent trackShot(const Snap& s, ULONGLONG now) {
         return kStarted;
     }
     if (hit && now - g_shotStart > 500) logf("shot %d: another hit while the balls were still moving (frame %d -> %d)", g_shots, g_prev.frame, s.frame);
+    // A ball that gained a pocket went down (the camera comes out of its overhead view at once).
+    if (g_prevValid)
+        for (int i = 0; i < nb::kBalls; i++)
+            if (s.b[i].pocket >= 0 && g_prev.b[i].pocket < 0) g_camExitPending = true;
     if (moved) {
         g_lastMove = now;
         g_shotMoved = true;
@@ -1767,6 +1772,7 @@ ShotEvent trackShot(const Snap& s, ULONGLONG now) {
     if (timeout) logf("shot %d: still not at rest after 45 s: taken as over", g_shots);
     if ((now - g_lastMove >= static_cast<ULONGLONG>(g_restMs) && now - g_shotStart >= 400) || timeout) {
         g_inShot = false;
+        g_camExitPending = true;  // the shot is over, pot or miss: the camera comes out of its overhead view
         return kEnded;
     }
     return kNone;
@@ -3288,7 +3294,11 @@ void keys(int& key8, int& key9) {
     key9 = g_key9;
 }
 
-
+bool takeCamExit() {
+    bool p = g_camExitPending;
+    g_camExitPending = false;
+    return p;
+}
 
 void stop(const char* why) {
     // From a tick, where natives can be called: a game being followed is left as at its end.

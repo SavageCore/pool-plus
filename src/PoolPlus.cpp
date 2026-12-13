@@ -64,7 +64,13 @@ void VISE_CALL onTick(void* user, double dt) {
         checkOtherCopies(true);
     }
     if (g_camOn) camera::tick(user, dt);
-    if (g_nineOn) nineball::tick(user, dt);
+    if (g_nineOn) {
+        nineball::tick(user, dt);
+        // A ball went into a pocket or the shot ended: the overhead view goes off by itself
+        // ([camera] exit_on_shot).
+        bool over = nineball::takeCamExit();
+        if (over && g_camOn) camera::shotOver();
+    }
 }
 
 }  // namespace

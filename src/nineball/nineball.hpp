@@ -22,6 +22,8 @@ void attach(const vise::Host& host, HMODULE module, const std::wstring& ini);
 void VISE_CALL tick(void* user, double dt);
 // The keys that choose 8-ball and 9-ball ([game] key_8ball, key_9ball), 0 = none.
 void keys(int& key8, int& key9);
+// A ball went into a pocket or a shot ended since the last call (the camera leaves the overhead view then).
+bool takeCamExit();
 // Switch the feature off from a tick (natives allowed): a followed game is left, then detach().
 void stop(const char* why);
 // From the plugin's shutdown (no natives): breakpoints off, mailbox and pad closed, host forgotten.
