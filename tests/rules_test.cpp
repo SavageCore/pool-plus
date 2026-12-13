@@ -7,6 +7,7 @@
 
 #include "../src/nineball/aim.hpp"
 #include "../src/nineball/bytecode.hpp"
+#include "../src/nineball/guide.hpp"
 #include "../src/nineball/intercept.hpp"
 #include "../src/nineball/skill.hpp"
 #include "../src/nineball/rules.hpp"
@@ -1503,6 +1504,60 @@ int main() {
         CHECK(foulRate[2] <= 6.0f && foulRate[0] <= 10.0f);                                  // fouls rare-ish
         CHECK(wrongRate[0] <= 4.0f && wrongRate[2] <= 2.0f);                                 // the lowest ball first, mostly
         for (int di = 4; di < 7; di++) CHECK(wrongRate[di] <= 0.5f);                         // 70 and up: practically never
+    }
+
+    // ---- the aim guide (src\guide.hpp): the cue path with cushions, the ball it meets and its path ----
+    {
+        // no ball on the table: the cue ball bounces off the +y cushion, one bounce
+        XY balls[kBalls] = {};
+        bool on[kBalls] = {};
+        balls[0] = {0.0f, 0.0f};
+        on[0] = true;
+        AimGuide g = aimGuide(balls, on, -90.0f, 3.0f, 1);  // travel +y
+        CHECK(g.ok && g.target < 0);
+        CHECK(g.cue.n == 2);
+        CHECK(std::fabs(g.cue.at[g.cue.n - 1].y - kCushY) < 0.01f);
+        CHECK(g.object.n == 0);
+        // two bounces: off +y then +x, if it goes into the corner
+        g = aimGuide(balls, on, -45.0f, 3.0f, 2);
+        CHECK(g.ok && g.cue.n >= 3);
+
+        // straight at a ball: the cue path ends one diameter short of it; the ball goes on to the cushion
+        balls[1] = {0.0f, -0.6f};
+        on[1] = true;
+        g = aimGuide(balls, on, 90.0f, 3.0f, 1);  // travel -y
+        CHECK(g.ok && g.target == 1);
+        CHECK(std::fabs(g.cut) < 0.5f);
+        CHECK(std::fabs(g.cue.at[g.cue.n - 1].y - (-0.6f + kBallD)) < 0.01f);
+        CHECK(g.object.n >= 2);
+        CHECK(std::fabs(g.object.at[g.object.n - 1].y - (-kCushY)) < 0.02f);
+        CHECK(g.object.pocket < 0);
+
+        // a pot: the ball first hit goes into the corner pocket, and the line ends at the pocket
+        balls[0] = {-0.094f, -0.488f};
+        balls[1] = {0.3f, -0.9f};
+        XY pocket = kPocket[2];
+        float dx = pocket.x - balls[1].x, dy = pocket.y - balls[1].y;
+        g = aimGuide(balls, on, headingFor(dx, dy), 3.0f, 1);
+        CHECK(g.ok && g.target == 1);
+        CHECK(g.object.pocket == 2);
+        CHECK(std::fabs(g.object.at[g.object.n - 1].x - pocket.x) < 1e-4f && std::fabs(g.object.at[g.object.n - 1].y - pocket.y) < 1e-4f);
+
+        // the ball hit is blocked: its path stops at the blocker, short of the pocket
+        balls[2] = {0.45f, -1.08f};
+        on[2] = true;
+        g = aimGuide(balls, on, headingFor(dx, dy), 3.0f, 1);
+        CHECK(g.ok && g.target == 1);
+        CHECK(g.object.pocket < 0);
+        CHECK(g.object.n >= 2);
+        float endd = std::hypot(g.object.at[g.object.n - 1].x - balls[2].x, g.object.at[g.object.n - 1].y - balls[2].y);
+        CHECK(endd >= kBallD - 0.01f && endd <= kBallD + 0.01f);
+
+        // a cut: the aim a little off the ball's centre, so the line of centres leaves at an angle
+        balls[2] = {};
+        on[2] = false;
+        g = aimGuide(balls, on, headingFor(dx, dy) + 5.0f, 3.0f, 1);
+        CHECK(g.ok && g.target == 1 && g.cut > 20.0f);
     }
 
     printf("%d checks, %d failed\n", g_checks, g_fail);

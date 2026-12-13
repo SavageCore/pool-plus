@@ -35,6 +35,33 @@ for game build 1.0.2.1 under LarpCity (Windows).
 
 Built and tested offline; not seen in the game yet.
 
+## The aim guide (Pool+ 3.1.0, `[aim]`)
+
+The game draws a short hint from the cue ball to the first ball (or a little way). The plugin draws its
+own longer one while you aim, from the same fitted simulation as the computer's shots (`src\aim.hpp`,
+`src\guide.hpp`):
+
+- **Your aim** is the simulation's cue heading (`+0xBD0A4`; the pool script keeps it at the cue's aim for
+  its own line), the cue ball travelling at `heading - 180`. **The power** is `[aim] power` (3.0): the
+  simulation's power (`+0xBD0A0`) is the last hit's until the next one. It bends the path a little after
+  a cushion, as the model does.
+- **The cue path** is followed off up to `[aim] bounces` cushions (2), or until it meets a ball or stops.
+  Red dots when it runs into a pocket's mouth (a scratch), cool white otherwise.
+- **The ball met first** is followed from the contact along the line of centres, with the rest of the
+  table in its way, up to its first cushion or ball - or into a pocket, where the line ends at the
+  pocket's centre: green when it is a pot, warm otherwise. The cut angle is logged.
+- **Drawn as lights**: `GRAPHICS::DRAW_LIGHT_WITH_RANGE` dots along each path each tick (the ball marker's
+  native; VISE's list has no line native), `[aim] spacing` apart (0.22 m) with a light smaller than that,
+  fading with distance, no more than 80 a tick, at `[aim] brightness`. Three failed calls in a row and it
+  is off for the session.
+- It runs in 8-ball games too, as long as the 9-ball feature is on (it is what reads the table), and
+  only while your cue is active and the game lets you aim, with no shot in progress. `aim:` lines in
+  `vise.log` show the heading and power it read each second while aiming.
+
+Not seen in the game yet. Offline (`tests\rules_test.cpp`): the path recorder's corners, the cue path's
+cushion, the contact point one diameter short of the ball, the pot line ending at the pocket, a blocked
+ball's path stopping at the blocker, and the cut angle.
+
 **1.7.1.** The first 1.7.0 game (details in `docs\game-notes.md`, "1.7.1"):
 
 - **The computer's aim simulates the shot.** Ball motion fitted to the logged shot records (sliding and

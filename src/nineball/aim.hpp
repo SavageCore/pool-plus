@@ -137,6 +137,22 @@ struct SimTrack {
     XY at[2][kTrackMax];
 };
 
+// Slot 0's path as the simulation follows it, for the aim guide (src\guide.hpp): the points where it
+// changes direction or stops (the start, each cushion, a contact, the end), in table coordinates.
+// evt says what made each point: 0 the start or the end, 1 a cushion, 2 a ball.
+inline constexpr int kPathMax = 96;
+struct SimPath {
+    XY at[kPathMax];
+    uint8_t evt[kPathMax] = {};
+    int n = 0;
+    void add(XY p, uint8_t e = 0) {
+        if (n >= kPathMax) return;
+        if (n > 0 && std::fabs(p.x - at[n - 1].x) < 1e-5f && std::fabs(p.y - at[n - 1].y) < 1e-5f) return;
+        at[n] = p;
+        evt[n++] = e;
+    }
+};
+
 struct SimOut {
     int first = -1;              // the slot the cue ball meets first, -1 none
     float length = 0;            // the cue ball's path to that contact (or to where it stopped)
@@ -184,7 +200,8 @@ inline void simFriction(SimBall& b, float h) {
 // The cue ball (balls[0]) struck at `heading` with `power`, in the centre. kSimCueOnly: only the cue ball moves; it
 // stops at the first ball it meets, when it meets a cushion line off the cushion proper, in a pocket, or after
 // maxCush cushions. kSimFull: every ball on the bed, until all are at rest (or kSimMaxTime).
-inline SimOut simulate(const XY* balls, const bool* on, float heading, float power, int mode, int maxCush = 99, SimTrack* track = nullptr) {
+inline SimOut simulate(const XY* balls, const bool* on, float heading, float power, int mode, int maxCush = 99, SimTrack* track = nullptr,
+                       SimPath* path = nullptr) {
     SimOut o;
     SimBall b[kBalls];
     for (int i = 0; i < kBalls; i++) {
@@ -197,6 +214,7 @@ inline SimOut simulate(const XY* balls, const bool* on, float heading, float pow
     float v0 = kSpeedPerPower * power;
     b[0].v = XY{d.x * v0, d.y * v0};
     b[0].state = 1;
+    if (path) path->add(b[0].p);
     const float D = kBallD;
     bool stop = false;
     int cueCush = 0, steps = 0;
@@ -264,6 +282,9 @@ inline SimOut simulate(const XY* balls, const bool* on, float heading, float pow
                     b[i].p.x += b[i].v.x * te;
                     b[i].p.y += b[i].v.y * te;
                 }
+            // The path's corners are the events: between them a ball runs straight (the start and the
+            // end are added outside the loop).
+            if (path && kind != 0) path->add(b[0].p, static_cast<uint8_t>(kind));
             if (b[0].state == 1 && o.first < 0) o.length += lenOf(b[0].v) * te;
             left -= te;
             if (kind == 0) break;
@@ -338,6 +359,7 @@ inline SimOut simulate(const XY* balls, const bool* on, float heading, float pow
         }
     }
     for (int i = 0; i < kBalls; i++) o.rest[i] = b[i].p;
+    if (path) path->add(b[0].p);
     if (track && track->n < kTrackMax) {
         for (int k = 0; k < 2; k++) track->at[k][track->n] = track->slot[k] >= 0 ? b[track->slot[k]].p : XY{};
         track->n++;

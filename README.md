@@ -2,20 +2,25 @@
 
 ![Pool+](docs/cover.png)
 
-Two things for the pool (billiards) minigame, in one [VISE](https://github.com/letilav0/VISE) plugin:
+Three things for the pool (billiards) minigame, in one [VISE](https://github.com/letilav0/VISE) plugin:
 
 - **An overhead camera.** Press **R3** while lining up a shot and the view jumps straight above the table,
   squared to the rails with the long sides across the screen, so you see every ball, pocket and the aim
   line at once. It stays on through your shots until you press R3 again or walk away. It only moves the
   camera: the physics and the shot are untouched.
+- **An extended aim guide** (`[aim] guide`, new in 3.1.0). While you aim, the cue ball's path is
+  followed past the game's short hint - off the cushions, up to `bounces` - and the ball it will hit is
+  followed from the contact on to a pocket or a cushion, so a pot shows as a line into the pocket. It
+  is drawn over the table as a dotted line of lights (the game's hint stays as it is).
 - **9-ball against the computer.** Before the break, pick 8-ball or 9-ball. In 9-ball the balls 1 to 9 are
   racked in a diamond, every shot is called by the WPA 9-ball rules, the game's own pool script is made to
   play by them (turns, fouls, ball in hand, the win on the 9), and the computer opponent plays the lowest
   ball at a **difficulty** you choose. On your turn a light briefly **highlights the ball to hit**. The
   difficulty, the highlight and the on-screen shot calls are set in `PoolPlus.ini`.
 
-Pool+ 3.0 joins two plugins that were separate before: **PoolOverhead** (2.1, the camera) and **NineBall**
-(1.8.0, 9-ball). Each feature works exactly as it did in its own plugin and can be switched off on its own.
+Pool+ 3.0 joined two plugins that were separate before: **PoolOverhead** (2.1, the camera) and **NineBall**
+(1.8.0, 9-ball); 3.1.0 adds the aim guide. Each feature works as it did in its own plugin and can be
+switched off on its own.
 
 It's built against VISE 0.3.2 (ABI 1.1) for game build 1.0.2.1 under LarpCity (Windows). The camera was
 played on LarpCity v1.3.0 with a DualSense over Bluetooth; 9-ball 1.7.1 played a whole game correctly in
@@ -76,6 +81,7 @@ Remove the old plugins: Pool+ replaces both.
   works too; `button = l3` switches to the left stick, and `key` adds a keyboard key (`B` by default).
 - **Toggle.** One press turns it on, the next turns it off. While on, it steps aside for the minigame's own
   shot camera and comes back when that ends, and it turns off by itself if you walk away.
+
 - **Finding the table.** On the press, the plugin works out where the game camera's view meets the table
   surface and casts a ray straight down there. The object it hits gives the table's centre, surface height
   and heading; balls are skipped. The camera goes above the middle of the table's top, turned so the rails
@@ -177,6 +183,11 @@ Read when the game starts. Pool+'s copy of the file has comments on every key.
 | `nineball` | `rest_ms` | `800` | A shot is over when nothing has moved for this long |
 | `nineball` | `ball_marker` | `1` | On your turn a light pulses over the ball to hit |
 | `nineball` | `marker_seconds` | `3` | How long it pulses (1 to 10) |
+| `aim` | `guide` | `1` | While you aim: draw the extended path (the cue ball's, with cushions, and the ball hit's, to a pocket). Works in 8-ball games too, while the 9-ball feature is on |
+| `aim` | `power` | `3.0` | The power the cue path is followed at (0.5 to 7); the game's power is only known at the hit |
+| `aim` | `bounces` | `2` | Cushions the lines may come off (0 to 3) |
+| `aim` | `brightness` | `1.0` | How bright the dots are (0.1 to 5) |
+| `aim` | `spacing` | `0.22` | Metres between the dots (0.08 to 0.6): small = a continuous line |
 | `ai` | `difficulty` | `35` | How well the computer plays, 0 (a beginner) to 100 (near perfect) |
 | `ai` | `seed` | `0` | The seed of the computer's errors; `0` = new each session (logged), else replayable |
 | `rules` | `rules` | `1` | The rules takeover (above); `0` = the plugin calls 9-ball while the script rules 8-ball |
@@ -196,6 +207,10 @@ The camera:
 
 - **Not seen in the game yet:** the difficulty, the ball highlight (it uses
   `GRAPHICS::DRAW_LIGHT_WITH_RANGE`; if that fails three times in a row it switches itself off).
+- **The aim guide (3.1.0) is not seen in the game yet either.** Its dots are `DRAW_LIGHT_WITH_RANGE`
+  lights (as the marker's), and your aim is the simulation's cue heading (`+0xBD0A4`): the `aim:` lines in
+  `vise.log` show the heading it reads each second while you aim, so a heading that does not move with the
+  cue is easy to spot. The power is `[aim] power`, not the game's (the simulation keeps the last hit's).
 - **A refused notice** (the game refuses them while its camera shows the computer's shot) is shown a few
   seconds late, or, if the game keeps refusing for 6 s or a newer call comes, not at all (it is in
   `vise.log`).
@@ -246,8 +261,8 @@ Made by jayem1427.
 - **NineBall** 1.0.0 to 1.8.0: the 8-ball / 9-ball choice and the 9-ball rack and referee, the computer
   opponent, the research and trap modes that decoded the pool script, the rules takeover, the simulated
   aim and difficulty. Its version notes are in [docs/nineball.md](docs/nineball.md).
-- **Pool+** 3.0.0: both in one plugin, continuing PoolOverhead's version line. The git history of both is
-  kept here.
+- **Pool+** 3.0.0: both in one plugin, continuing PoolOverhead's version line. 3.1.0: the extended aim
+  guide. The git history of both is kept here.
 
 Thanks to [VISE](https://github.com/letilav0/VISE) and [Ignition](https://github.com/zro-zro-zro-zro/Ignition).
 No game code or assets are included. MIT licence, see [LICENSE](LICENSE).

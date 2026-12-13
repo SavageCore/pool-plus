@@ -53,6 +53,7 @@
 
 #include "rules.hpp"
 #include "aim.hpp"
+#include "guide.hpp"
 #include "skill.hpp"
 #include "bytecode.hpp"
 #include "intercept.hpp"
@@ -112,6 +113,11 @@ int g_difficulty = nb::kSkillDefault;  // [ai] difficulty 0..100: the computer's
 uint64_t g_skillSeed;                  // [ai] seed, 0 = from the clock at load (logged)
 bool g_marker = true;                  // [nineball] ball_marker: a pulsing light over the ball on, on your turn
 int g_markerMs = 3000;                 // [nineball] marker_seconds
+bool g_guide = true;                  // [aim] guide: the extended aim path while you aim
+float g_guidePower = 3.0f;             // [aim] power: the power the cue path is followed at
+int g_guideBounces = 2;                // [aim] bounces: cushions the path may come off
+float g_guideBright = 1.0f;            // [aim] brightness: the dots' light
+float g_guideSpace = 0.22f;            // [aim] spacing: metres between dots
 
 std::wstring pluginDir() {
     wchar_t p[MAX_PATH];
@@ -205,6 +211,11 @@ void loadSettings() {
     }
     g_marker = iniInt(ini, L"nineball", L"ball_marker", 1) != 0;
     g_markerMs = static_cast<int>(std::clamp(iniFloat(ini, L"nineball", L"marker_seconds", 3.0f), 1.0f, 10.0f) * 1000.0f);
+    g_guide = iniInt(ini, L"aim", L"guide", 1) != 0;
+    g_guidePower = std::clamp(iniFloat(ini, L"aim", L"power", 3.0f), 0.5f, 7.0f);
+    g_guideBounces = std::clamp(iniInt(ini, L"aim", L"bounces", 2), 0, 3);
+    g_guideBright = std::clamp(iniFloat(ini, L"aim", L"brightness", 1.0f), 0.1f, 5.0f);
+    g_guideSpace = std::clamp(iniFloat(ini, L"aim", L"spacing", 0.22f), 0.08f, 0.6f);
     g_log8 = iniInt(ini, L"debug", L"log_8ball_shots", 1) != 0;
     g_logThreads = iniInt(ini, L"debug", L"log_script_threads", 1) != 0;
     g_verbose = iniInt(ini, L"debug", L"verbose", 1) != 0;
@@ -2961,6 +2972,84 @@ void markerTick(const Snap& s, ULONGLONG now) {
     }
 }
 
+// ---- the extended aim guide ([aim] guide) ----------------------------------------------------------
+// While you aim, the path the cue ball will take (cushion bounces included) and the path of the ball
+// it will meet first, on to a pocket or a cushion, drawn as a dotted line of lights each tick:
+// GRAPHICS::DRAW_LIGHT_WITH_RANGE at points along each path (the ball marker's native; no line native
+// is in VISE's list). The heading is the simulation's cue heading (+0xBD0A4, which the pool script
+// keeps at the cue's live aim for its own aim line); the power is [aim] power, because the sim's
+// (+0xBD0A0) is the last hit's until the next one. Only while you aim: your cue active and the game
+// aiming, with no shot in progress. Three failed calls in a row: off for the session.
+bool g_guideDead;
+int g_guideFails;
+uint32_t g_guideCalls;
+ULONGLONG g_guideLogAt;
+
+void guideLight(const Snap& s, float x, float y, int r, int gr, int bl, float range, float intensity) {
+    const float h = 0.02f;  // a light just above the cloth: a small, sharp spot
+    Vec3 at{s.origin[0] + s.right[0] * x + s.fwd[0] * y + s.up[0] * h, s.origin[1] + s.right[1] * x + s.fwd[1] * y + s.up[1] * h,
+            s.origin[2] + s.right[2] * x + s.fwd[2] * y + s.up[2] * h};
+    if (!vise::game::is_finite(at)) return;
+    if (g_inv.invoke_void(N::GRAPHICS::DRAW_LIGHT_WITH_RANGE, at, r, gr, bl, range, intensity)) {
+        g_guideFails = 0;
+        if (g_guideCalls++ == 0) logf("aim: the first guide light drawn at (%.2f,%.2f,%.2f)", at.x, at.y, at.z);
+        return;
+    }
+    if (++g_guideFails >= 3) {
+        g_guideDead = true;
+        logf("aim: GRAPHICS::DRAW_LIGHT_WITH_RANGE failed 3 times in a row: the aim guide is off for this session");
+    }
+}
+
+// Dots along one path, the whole of it in at most 32, fading towards its far end. Spaced at least
+// [aim] spacing apart with a light smaller than that, so they read as dots, not one beam (and the two
+// legs of a cushion bounce, close together at the corner, do not pile up into a bright blob).
+void guidePathLights(const Snap& s, const nb::GuidePath& p, int r, int gr, int bl, int& budget) {
+    float total = 0;
+    for (int i = 1; i < p.n; i++) total += std::hypot(p.at[i].x - p.at[i - 1].x, p.at[i].y - p.at[i - 1].y);
+    if (total <= 0) return;
+    float step = std::max(g_guideSpace, total / 32.0f);
+    float next = 0, walked = 0;
+    for (int i = 1; i < p.n && budget > 0; i++) {
+        float x0 = p.at[i - 1].x, y0 = p.at[i - 1].y, x1 = p.at[i].x, y1 = p.at[i].y;
+        float len = std::hypot(x1 - x0, y1 - y0);
+        while (next <= walked + len && budget > 0) {
+            float u = len > 0 ? (next - walked) / len : 0;
+            float fade = 1.0f - 0.6f * (next / total);
+            guideLight(s, x0 + (x1 - x0) * u, y0 + (y1 - y0) * u, r, gr, bl, 0.09f, 0.8f * g_guideBright * fade);
+            budget--;
+            next += step;
+        }
+        walked += len;
+    }
+}
+
+void guideTick(const Snap& s, ULONGLONG now) {
+    if (!g_guide || g_guideDead) return;
+    if (g_phase == kIdle || g_inShot || !s.aiming || !s.cue) return;  // not while you aim
+    nb::XY balls[nb::kBalls];
+    bool on[nb::kBalls];
+    for (int i = 0; i < nb::kBalls; i++) {
+        balls[i] = nb::XY{s.b[i].x, s.b[i].y};
+        on[i] = s.b[i].on;
+    }
+    nb::AimGuide g = nb::aimGuide(balls, on, s.heading, g_guidePower, g_guideBounces);
+    if (!g.ok) return;
+    if (g_verbose && now - g_guideLogAt >= 1000) {
+        g_guideLogAt = now;
+        logf("aim: heading %.1f (the sim's), power in the sim %.2f, the guide at %.1f: cue ball%s, the ball %d%s, cut %.0f", s.heading, s.power,
+             g_guidePower, g.cue.pocket >= 0 ? " into a pocket" : g.cue.mouth ? " at a pocket mouth" : "", g.target,
+             g.object.pocket >= 0 ? " into a pocket" : "", g.cut);
+    }
+    int budget = 80;
+    if (g.cue.mouth) guidePathLights(s, g.cue, 255, 120, 110, budget);  // a scratch (or nearly)
+    else guidePathLights(s, g.cue, 170, 205, 255, budget);
+    if (g.target >= 0) {
+        if (g.object.pocket >= 0) guidePathLights(s, g.object, 150, 240, 170, budget);  // a pot
+        else guidePathLights(s, g.object, 255, 205, 120, budget);
+    }
+}
+
 void play9Tick(const Snap& s, ShotEvent ev, ULONGLONG now) {
     if (ev == kStarted) {
         g_keep = CueKeep{};
@@ -3038,6 +3127,7 @@ void engagedTick(const SimRef* sims, int n, ULONGLONG now) {
         icPlanTick(s);
     }
     markerTick(s, now);
+    guideTick(s, now);
     g_prev = s;
     g_prevValid = true;
 }
@@ -3171,14 +3261,14 @@ void attach(const vise::Host& api, HMODULE module, const std::wstring& ini) {
     trap::g_icWanted = g_aiNine && g_aiIntercept;
     g_host = api;
     g_inv.bind(api);
-    logf("loaded: mode %s, picker %s (%d s), keys 0x%02X/0x%02X, table within %.1f m, random rack %d, swap 8 and 9 %d, hud %d (%s%s%s, %.1f s), enforce %d, ai_nine %d, ai_intercept %d, rules %d, research %d%s%s; difficulty %d (seed 0x%llX), ball marker %d (%.1f s)",
+    logf("loaded: mode %s, picker %s (%d s), keys 0x%02X/0x%02X, table within %.1f m, random rack %d, swap 8 and 9 %d, hud %d (%s%s%s, %.1f s), enforce %d, ai_nine %d, ai_intercept %d, rules %d, research %d%s%s; difficulty %d (seed 0x%llX), ball marker %d (%.1f s), aim guide %d (power %.1f, %d bounces)",
          g_mode == kChoose ? "choose" : g_mode == kAlways8 ? "8" : "9", g_picker == kPickMenu ? "menu" : "dpad", g_menuMs / 1000,
          g_key8, g_key9, g_tableDist, g_randomRack, g_swap89, g_hud,
          g_hudStyle == kHudPrompt ? "prompt" : g_hudStyle == kHudHint ? "hint" : g_hudStyle == kHudBottom ? "bottom" : g_hudStyle == kHudLuau ? "luau" : "log",
          g_hudStyle == kHudLuau ? ", kind " : "", g_hudStyle == kHudLuau ? g_hudKind.c_str() : "", g_hudSeconds, g_enforce,
          g_aiNine, g_aiNine && g_aiIntercept, g_rulesWanted, g_researchWanted,
          g_researchWanted ? (g_researchDumps ? " with dumps" : ", probe lines only") : "", g_trapWanted ? ", trap 1 (hardware breakpoints on 4 pool natives)" : "",
-         g_difficulty, static_cast<unsigned long long>(g_skillSeed), g_marker, g_markerMs / 1000.0f);
+         g_difficulty, static_cast<unsigned long long>(g_skillSeed), g_marker, g_markerMs / 1000.0f, g_guide, g_guidePower, g_guideBounces);
     if (g_rulesWanted && g_swap89) {
         g_rulesWanted = false;
         trap::g_rulesOn = false;
@@ -3197,6 +3287,8 @@ void keys(int& key8, int& key9) {
     key8 = g_key8;
     key9 = g_key9;
 }
+
+
 
 void stop(const char* why) {
     // From a tick, where natives can be called: a game being followed is left as at its end.
