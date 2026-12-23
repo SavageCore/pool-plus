@@ -114,6 +114,7 @@ uint64_t g_skillSeed;                  // [ai] seed, 0 = from the clock at load 
 bool g_marker = true;                  // [nineball] ball_marker: a pulsing light over the ball on, on your turn
 int g_markerMs = 3000;                 // [nineball] marker_seconds
 bool g_guide = true;                  // [aim] guide: the extended aim path while you aim
+bool g_guidePrompt = true;            // [aim] prompt: the floating line saying which ball to go for
 float g_guidePower = 3.0f;             // [aim] power: the power the cue path is followed at
 int g_guideBounces = 2;                // [aim] bounces: cushions the path may come off
 float g_guideBright = 1.0f;            // [aim] brightness: the dots' light
@@ -212,6 +213,7 @@ void loadSettings() {
     g_marker = iniInt(ini, L"nineball", L"ball_marker", 1) != 0;
     g_markerMs = static_cast<int>(std::clamp(iniFloat(ini, L"nineball", L"marker_seconds", 3.0f), 1.0f, 10.0f) * 1000.0f);
     g_guide = iniInt(ini, L"aim", L"guide", 1) != 0;
+    g_guidePrompt = iniInt(ini, L"aim", L"prompt", 1) != 0;
     g_guidePower = std::clamp(iniFloat(ini, L"aim", L"power", 3.0f), 0.5f, 7.0f);
     g_guideBounces = std::clamp(iniInt(ini, L"aim", L"bounces", 2), 0, 3);
     g_guideBright = std::clamp(iniFloat(ini, L"aim", L"brightness", 1.0f), 0.1f, 5.0f);
@@ -741,7 +743,7 @@ void promptRemove() {
     g_promptId = 0;
 }
 
-bool promptShow(const char* text, float seconds, ULONGLONG now) {
+bool promptShow(const char* text, float seconds, ULONGLONG now, bool quiet = false) {
     if (g_promptState == 0)
         g_promptState = g_host.resolve_native_name("VISE::_SET_INTERACTION_PROMPT_TEXT", &g_promptSetText) == VISE_OK && g_promptSetText ? 1 : 2;
     if (g_promptState != 1) return false;
@@ -775,7 +777,7 @@ bool promptShow(const char* text, float seconds, ULONGLONG now) {
         promptRemove();
         return false;
     }
-    if (g_verbose) logf("hud: prompt %d for %.1f s", id, seconds);
+    if (g_verbose && !quiet) logf("hud: prompt %d for %.1f s", id, seconds);
     return true;
 }
 
@@ -1880,6 +1882,9 @@ struct RulesState {
     ULONGLONG lastNudge = 0, lastBih = 0;
 };
 RulesState g_rl;
+// The prompt ([aim] prompt) reads the pool objects in 8-ball games too, where the rules feature
+// keeps no view of its own: the objects of the last 8-ball hit are kept here.
+uint64_t g_eightSelf, g_eightGame;
 
 bool rulesActive() { return g_rulesWanted && g_rl.seen && !g_rl.off; }
 
@@ -1937,6 +1942,10 @@ void rulesDrainHits() {
                 continue;
             }
             const nb::take::View& v = r.v;
+            if (r.ok) {
+                g_eightSelf = r.self;
+                g_eightGame = r.game;
+            }
             if (!g_rl.eightLogged || r.nWrites) {
                 logf("rules: 8-ball game: at the hit: flags 0x%08X (bit 29 %d), game over %u, winner %d; the ball 8 group %s; this session's ball 8 "
                      "write %s",
@@ -3056,6 +3065,68 @@ void guideTick(const Snap& s, ULONGLONG now) {
     }
 }
 
+// ---- the floating line: which ball to go for ([aim] prompt) ------------------------------------------
+// While you aim, the game's interaction prompt (the small floating line) says what you are on: your
+// group in 8-ball ("Spots", "Stripes", "The 8-ball", "Open table") or the lowest ball in 9-ball. One
+// line, refreshed in place, taken down when you stop aiming or a shot starts.
+std::string g_ballPrompt;
+ULONGLONG g_ballPromptAt;
+
+void promptTick(const Snap& s, ULONGLONG now) {
+    auto drop = [&](const char* why) {
+        if (!g_ballPrompt[0]) return;
+        if (g_verbose) logf("prompt: off (%s)", why);
+        promptRemove();
+        g_ballPrompt.clear();
+    };
+    if (!g_guidePrompt) {
+        drop("prompt = 0");
+        return;
+    }
+    if (g_inShot) {
+        drop("a shot is in progress");
+        return;
+    }
+    if (!s.aiming) {
+        drop("not aiming");
+        return;
+    }
+    uint64_t self = g_rl.seen ? g_rl.self : g_eightSelf;
+    uint64_t game = g_rl.seen ? g_rl.game : g_eightGame;
+    if (!self) return;
+    nb::take::View v;
+    char why[160];
+    const char* bad = nb::take::readView([](uint64_t a, void* out, size_t n) { return rd(static_cast<uintptr_t>(a), out, n); }, self, v, why,
+                                         sizeof(why));
+    if (bad || v.game != game) {
+        drop("the pool objects could not be read");
+        return;
+    }
+    if (v.shooterSide() != 0) {
+        drop("not your turn");
+        return;
+    }
+    char body[64];
+    if (g_phase == kPlay9) {
+        int lowest = nb::lowestOn(g_roles, tableState(s));
+        sprintf_s(body, lowest > 0 ? "Pot the %d" : "No ball on", lowest);
+    } else {
+        int32_t grp = v.group[0];
+        sprintf_s(body, grp == nb::take::kOpen ? "Open table" : grp == nb::take::kOnThe8 ? "Pot the 8" : grp == nb::take::kSolids ? "Spots" : "Stripes");
+    }
+    if (g_ballPrompt != body) {
+        if (g_verbose) logf("prompt: showing \"%s\"", body);
+        g_ballPrompt = body;
+        g_ballPromptAt = now;
+        promptShow(body, 3.0f, now, true);
+    } else if (now - g_ballPromptAt > 2000) {
+        // The game may take the interaction down on its own: show it again rather than only
+        // extending its time.
+        g_ballPromptAt = now;
+        promptShow(body, 3.0f, now, true);
+    }
+}
+
 void play9Tick(const Snap& s, ShotEvent ev, ULONGLONG now) {
     if (ev == kStarted) {
         g_keep = CueKeep{};
@@ -3134,6 +3205,7 @@ void engagedTick(const SimRef* sims, int n, ULONGLONG now) {
     }
     markerTick(s, now);
     guideTick(s, now);
+    promptTick(s, now);
     g_prev = s;
     g_prevValid = true;
 }

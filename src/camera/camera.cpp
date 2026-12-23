@@ -224,7 +224,7 @@ bool held() {
 
 // ---- the camera ------------------------------------------------------------
 int32_t g_cam = 0;         // 0: none of ours
-float g_useFov;
+float g_useFov, g_useNear;
 bool g_on;                 // toggled on by the button
 Vec3 g_pose;
 float g_poseYaw, g_poseFov;
@@ -347,8 +347,44 @@ bool overheadPose(Vec3& pos, float& yaw) {
     float tx, ty, tz, tyaw;
     if (findTable(me, hx, hy, surface, tx, ty, tz, tyaw)) {
         yaw = tyaw;
-        pos = Vec3{tx, ty, tz + g_height};
-        g_useFov = g_tableFov;
+        float h = g_height, nearClip = g_nearClip, fov = g_tableFov;
+        // The lamps hang at different heights in different places (the Strip Club's is low): the first
+        // thing over the table is measured, and the camera goes below it - above it, the lamp's light
+        // would be in view.
+        // Several points, because one ray may hit the cue or a ball: the lowest real overhead
+        // obstruction (a lamp is well over a metre up; a cue at 0.8 m is not one) counts.
+        vise::game::World world(g_inv);
+        const float off[5][2] = {{0, 0}, {0.5f, 0}, {-0.5f, 0}, {0, 0.5f}, {0, -0.5f}};
+        float above = 0.0f;
+        for (auto& o : off) {
+            auto up = world.raycast(Vec3{tx + o[0], ty + o[1], tz + 0.4f}, Vec3{tx + o[0], ty + o[1], tz + 6.0f}, -1, me, 7);
+            float d = up && up->hit ? up->coords.z - tz : 0.0f;
+            if (d < 1.2f) continue;  // a cue, a ball, a chair: not the lamp
+            if (above <= 0.0f || d < above) above = d;
+        }
+        if (above > 0.0f && above < h + 0.6f) {
+            // Below the lamp, and well below it: over it the view went black (its light no longer
+            // reaches the camera), and just under the shade the lamp wraps round the view.
+            h = std::max(0.9f, above - 1.15f);
+            nearClip = 0.10f;
+            // Keep the table in view from there: 3.2 m across, as wide as the screen is.
+            float hfov = 2.0f * std::atan(1.6f / h);
+            auto aspect = g_inv.try_call<float>(N::GRAPHICS::GET_SCREEN_ASPECT_RATIO);
+            float asp = aspect.has_value() && *aspect > 0.5f && *aspect < 4.0f ? *aspect : 1.7778f;
+            float vfov = 2.0f * std::atan(std::tan(hfov * 0.5f) / asp) * 180.0f / 3.14159265f;
+            if (vfov > fov) fov = vfov;
+            char msg[220];
+            sprintf_s(msg, "Pool+ camera: something %.2f m over the table: camera below it: height %.2f, near clip %.2f, fov %.0f", above, h,
+                      nearClip, fov);
+            logLine(msg);
+        } else if (above > 0.0f) {
+            char msg[180];
+            sprintf_s(msg, "Pool+ camera: something %.2f m over the table: height %.2f is clear of it", above, h);
+            logLine(msg);
+        }
+        pos = Vec3{tx, ty, tz + h};
+        g_useFov = fov;
+        g_useNear = nearClip;
         return true;
     }
     return false;  // not over a pool table: R3 does nothing
@@ -361,8 +397,8 @@ void startOverhead(const Vec3& pos, float yaw) {
     cams.set_coord(g_cam, pos, true);
     cams.set_rot(g_cam, Vec3{-1.5707f, 0.0f, yaw}, 2, true);
     cams.set_fov(g_cam, g_useFov);
-    // Above the table hangs a lamp: start drawing past it.
-    g_inv.invoke_void(N::CAMERA::SET_CAM_NEAR_CLIP, g_cam, g_nearClip);
+    // Above the table hangs a lamp: start drawing past it (the near clip overheadPose worked out).
+    g_inv.invoke_void(N::CAMERA::SET_CAM_NEAR_CLIP, g_cam, g_useNear);
     cams.set_active(g_cam, true);
     cams.render_script_cams(true, false, 0, true, false, 0);
 }

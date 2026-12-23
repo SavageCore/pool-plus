@@ -91,8 +91,10 @@ Remove the old plugins: Pool+ replaces both.
   are parallel to the screen. It is always the same way round; `flip = 1` turns it end for end.
 - **The game's own camera button.** In the pool game R3 is also the game's Change Camera button. For a
   moment after the press, the plugin keeps its view in front of the game's.
-- **The lamp.** Tables have a lamp hanging over them, so the camera sits above it with a near clip plane
-  that hides it.
+- **The lamp.** Tables have a lamp hanging over them, at different heights in different places. The
+  first thing over the table is measured: when the camera would sit in the lamp it goes just below it
+  and widens its view to keep the table in frame, with a near clip that hides what is left. `vise.log`
+  says what it found and chose.
 - **Only at a pool table.** Anywhere else R3 does nothing. The first time you try it over a table, it
   measures the table's top with a few rays: about 2.5 x 1.4 m and twice as long as wide is a pool table,
   at any bar. `vise.log` says what it measured. `table_models` lists models taken without measuring. It
@@ -155,7 +157,7 @@ Read when the game starts. Pool+'s copy of the file has comments on every key.
 | Key | Default | What it does |
 |---|---|---|
 | `enabled` | `1` | `0` = the camera feature is off |
-| `height` | `2.25` | Metres above the table surface |
+| `height` | `2.25` | Metres above the table surface; the camera comes just below the lamp when it would sit in it |
 | `table_fov` | `48` | Field of view over a table it found (lower = closer) |
 | `near_clip` | `1.4` | Nothing nearer the camera than this is drawn (hides the lamp) |
 | `table_drop` | `0.24` | How far the table surface is below the player's position |
@@ -190,6 +192,7 @@ Read when the game starts. Pool+'s copy of the file has comments on every key.
 | `aim` | `guide` | `1` | While you aim: draw the extended path (the cue ball's, with cushions, and the ball hit's, to a pocket). Works in 8-ball games too, while the 9-ball feature is on |
 | `aim` | `power` | `3.0` | The power the cue path is followed at (0.5 to 7); the game's power is only known at the hit |
 | `aim` | `bounces` | `2` | Cushions the lines may come off (0 to 3) |
+| `aim` | `prompt` | `1` | While you aim, the floating line says which ball to go for: your group in 8-ball (*Spots* / *Stripes* / *the 8-ball* / *open table*) or the lowest ball in 9-ball |
 | `aim` | `brightness` | `1.0` | How bright the dots are (0.1 to 5) |
 | `aim` | `spacing` | `0.22` | Metres between the dots (0.08 to 0.6): small = a continuous line |
 | `ai` | `difficulty` | `35` | How well the computer plays, 0 (a beginner) to 100 (near perfect) |
