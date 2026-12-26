@@ -195,6 +195,7 @@ Read when the game starts. Pool+'s copy of the file has comments on every key.
 | `aim` | `power` | `3.0` | The power the cue path is followed at (0.5 to 7); the game's power is only known at the hit |
 | `aim` | `bounces` | `2` | Cushions the lines may come off (0 to 3) |
 | `aim` | `prompt` | `1` | While you aim, the floating line says which ball to go for: your group in 8-ball (*Spots* / *Stripes* / *the 8-ball* / *open table*) or the lowest ball in 9-ball |
+| `aim` | `prompt_toggle` | `1` | Y on the pad (triangle) or the keyboard shows and hides the floating line; kept across shots |
 | `aim` | `brightness` | `1.0` | How bright the fallback dots are (0.1 to 5), for a VISE without overlay drawing |
 | `aim` | `spacing` | `0.22` | Metres between the fallback dots (0.08 to 0.6): small = a continuous line |
 | `ai` | `difficulty` | `35` | How well the computer plays, 0 (a beginner) to 100 (near perfect) |

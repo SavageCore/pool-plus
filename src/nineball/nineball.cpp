@@ -115,6 +115,8 @@ bool g_marker = true;                  // [nineball] ball_marker: a pulsing ligh
 int g_markerMs = 3000;                 // [nineball] marker_seconds
 bool g_guide = true;                  // [aim] guide: the extended aim path while you aim
 bool g_guidePrompt = true;            // [aim] prompt: the floating line saying which ball to go for
+bool g_promptToggle = true;           // [aim] prompt_toggle: Y (pad triangle) shows/hides it
+bool g_promptHidden;                  // hidden with the toggle (kept across shots)
 float g_guidePower = 3.0f;             // [aim] power: the power the cue path is followed at
 int g_guideBounces = 2;                // [aim] bounces: cushions the path may come off
 float g_guideBright = 1.0f;            // [aim] brightness: the dots' light
@@ -214,6 +216,7 @@ void loadSettings() {
     g_markerMs = static_cast<int>(std::clamp(iniFloat(ini, L"nineball", L"marker_seconds", 3.0f), 1.0f, 10.0f) * 1000.0f);
     g_guide = iniInt(ini, L"aim", L"guide", 1) != 0;
     g_guidePrompt = iniInt(ini, L"aim", L"prompt", 1) != 0;
+    g_promptToggle = iniInt(ini, L"aim", L"prompt_toggle", 1) != 0;
     g_guidePower = std::clamp(iniFloat(ini, L"aim", L"power", 3.0f), 0.5f, 7.0f);
     g_guideBounces = std::clamp(iniInt(ini, L"aim", L"bounces", 2), 0, 3);
     g_guideBright = std::clamp(iniFloat(ini, L"aim", L"brightness", 1.0f), 0.1f, 5.0f);
@@ -251,7 +254,7 @@ BYTE g_report[128];
 bool g_pending;
 ULONGLONG g_nextOpen;
 bool g_dsValid;
-BYTE g_dsHat = 8, g_dsBtn = 0;
+BYTE g_dsHat = 8, g_dsBtn = 0, g_dsFace = 0;
 
 bool isDualSense(HANDLE h) {
     HIDD_ATTRIBUTES a{sizeof(a)};
@@ -306,6 +309,7 @@ void hidClose() {
     g_dsValid = false;
     g_dsHat = 8;
     g_dsBtn = 0;
+    g_dsFace = 0;
 }
 
 void hidPoll() {
@@ -341,7 +345,8 @@ void hidPoll() {
         int b = buttonsByte(g_report, got);
         if (b >= 1) {
             g_dsBtn = g_report[b];
-            g_dsHat = g_report[b - 1] & 0x0F;
+            g_dsFace = g_report[b - 1];
+            g_dsHat = g_dsFace & 0x0F;
             g_dsValid = true;
         }
     }
@@ -393,6 +398,27 @@ bool keyHeld(int vk) {
     if (!fg) return false;
     GetWindowThreadProcessId(fg, &pid);
     return pid == GetCurrentProcessId();
+}
+
+// The floating line's show/hide button ([aim] prompt_toggle): the pad's triangle (Y on an Xbox pad)
+// or keyboard Y while the game is in front.
+bool promptToggleHeld() {
+    hidPoll();
+    if (g_dsValid && (g_dsFace & 0x80)) return true;
+    if (keyHeld('Y')) return true;
+    static ULONGLONG nextPad;
+    static bool padWas;
+    ULONGLONG now = GetTickCount64();
+    if (padWas || now >= nextPad) {
+        bool down = false;
+        for (DWORD i = 0; i < XUSER_MAX_COUNT && !down; i++) {
+            XINPUT_STATE st{};
+            if (XInputGetState(i, &st) == ERROR_SUCCESS && (st.Gamepad.wButtons & XINPUT_GAMEPAD_Y)) down = true;
+        }
+        padWas = down;
+        nextPad = now + 500;
+    }
+    return padWas;
 }
 
 // ---- the game's pool state, read-only ---------------------------------------------------------------
@@ -3178,6 +3204,7 @@ void guideTick(const Snap& s, ULONGLONG now) {
 // line, refreshed in place, taken down when you stop aiming or a shot starts.
 std::string g_ballPrompt;
 ULONGLONG g_ballPromptAt;
+bool g_promptToggleDown;
 
 void promptTick(const Snap& s, ULONGLONG now) {
     auto drop = [&](const char* why) {
@@ -3186,8 +3213,20 @@ void promptTick(const Snap& s, ULONGLONG now) {
         promptRemove();
         g_ballPrompt.clear();
     };
+    if (g_promptToggle) {
+        bool down = promptToggleHeld();
+        if (down && !g_promptToggleDown) {
+            g_promptHidden = !g_promptHidden;
+            logf("prompt: %s (Y)", g_promptHidden ? "hidden" : "shown");
+        }
+        g_promptToggleDown = down;
+    }
     if (!g_guidePrompt) {
         drop("prompt = 0");
+        return;
+    }
+    if (g_promptHidden) {
+        drop("hidden with Y");
         return;
     }
     if (g_inShot) {
