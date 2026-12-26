@@ -50,10 +50,16 @@ own longer one while you aim, from the same fitted simulation as the computer's 
 - **The ball met first** is followed from the contact along the line of centres, with the rest of the
   table in its way, up to its first cushion or ball - or into a pocket, where the line ends at the
   pocket's centre: green when it is a pot, warm otherwise. The cut angle is logged.
-- **Drawn as lights**: `GRAPHICS::DRAW_LIGHT_WITH_RANGE` dots along each path each tick (the ball marker's
-  native; VISE's list has no line native), `[aim] spacing` apart (0.22 m) with a light smaller than that,
-  fading with distance, no more than 80 a tick, at `[aim] brightness`. Three failed calls in a row and it
-  is off for the session.
+- **Drawn as a line on VISE's overlay** (ABI 1.4's `overlay_draw`): each tick projects the path points to
+  the screen (0..1) and a registered HUD callback draws the segments with `vise_draw_api_v1::draw_line`
+  (2.5 px), in the same colours; the callback runs on the overlay render thread and calls no natives, and
+  the points are handed over with a sequence counter. Without the capability (or when `register_hud`
+  fails) it falls back to **lights**: `GRAPHICS::DRAW_LIGHT_WITH_RANGE` dots along each path each tick (the
+  ball marker's native), `[aim] spacing` apart (0.22 m) with a light smaller than that, fading with
+  distance, no more than 80 a tick, at `[aim] brightness`. Three failed calls in a row and it is off for
+  the session. `vise.log` says at load which one is in use.
+- **No ghost line after a shot**: the line is held off after a shot ends until the cue heading moves by
+  0.2 rad, so the last shot's path is not left on screen.
 - **The overhead camera leaves by itself** (`[camera] exit_on_shot`): at once on a pot (the pocket
   detection above) and when the shot ends (a miss, the turn passing). It tells the camera feature
   through src\PoolPlus.cpp and the view goes off.

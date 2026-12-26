@@ -2640,7 +2640,10 @@ void follow(const SimRef& sim, const Snap& s, bool fresh, ULONGLONG now) {
     }
 }
 
+void hudClear();  // takes the overlay aim line down (defined with the overlay below)
+
 void leave(const char* why, const Snap* last) {
+    hudClear();
     logf("game: sim %d left (%s); it was in '%s' with %d shot(s) seen (%d yours, %d the opponent's), %d ruled; ai_nine took %d opponent "
          "shot(s) over and left %d alone",
          g_sim.id, why, kPhaseNames[g_phase], g_shots, g_youShots, g_oppShots, g_ruled, g_aiTaken, g_aiLeft);
@@ -2999,6 +3002,9 @@ bool g_guideDead;
 int g_guideFails;
 uint32_t g_guideCalls;
 ULONGLONG g_guideLogAt;
+// After a shot the guide waits until the cue is moved: the line is not left at the last shot's aim.
+bool g_guideHold;
+float g_guideHoldHeading;
 
 void guideLight(const Snap& s, float x, float y, int r, int gr, int bl, float range, float intensity) {
     const float h = 0.02f;  // a light just above the cloth: a small, sharp spot
@@ -3014,6 +3020,62 @@ void guideLight(const Snap& s, float x, float y, int r, int gr, int bl, float ra
         g_guideDead = true;
         logf("aim: GRAPHICS::DRAW_LIGHT_WITH_RANGE failed 3 times in a row: the aim guide is off for this session");
     }
+}
+
+// ---- the path as a real line on VISE's overlay ([aim] guide) ------------------------------------------
+// The draw callback runs on the overlay render thread and must not call game natives, so the tick
+// projects the path to screen coordinates (0..1) here and the callback only draws the segments
+// between consecutive points with vise_draw_api_v1::draw_line. The points are written with a seq
+// counter the callback checks, as the HUD mailbox is. Without the overlay_draw capability the dots
+// of light below are drawn instead.
+struct HudPoint {
+    float x, y;     // 0..1 of the viewport
+    uint8_t colour; // 0 the cue ball's path, 1 the ball hit, 2 a pot, 3 a scratch
+    uint8_t ok;     // on screen
+};
+constexpr int kHudMax = 240;
+HudPoint g_hudPts[kHudMax];
+int g_hudN;
+volatile LONG g_hudSeq;
+vise_handle_t g_hudDraw{};
+
+void hudColour(int c, float& r, float& g, float& b, float& a) {
+    switch (c) {
+        case 1: r = 1.0f; g = 0.80f; b = 0.45f; a = 0.85f; break;  // the ball hit
+        case 2: r = 0.55f; g = 0.95f; b = 0.65f; a = 0.90f; break; // a pot
+        case 3: r = 1.0f; g = 0.45f; b = 0.40f; a = 0.90f; break; // a scratch
+        default: r = 0.65f; g = 0.80f; b = 1.0f; a = 0.85f; break; // the cue ball's path
+    }
+}
+
+void VISE_CALL onHudDraw(void*, const vise_draw_api_v1* d) {
+    if (!d) return;
+    LONG s1 = g_hudSeq;
+    if (s1 & 1) return;  // being written
+    int n = g_hudN;
+    if (n > kHudMax) n = kHudMax;
+    static HudPoint copy[kHudMax];
+    memcpy(copy, g_hudPts, sizeof(HudPoint) * n);
+    MemoryBarrier();
+    if (g_hudSeq != s1) return;  // it changed: next frame
+    for (int i = 1; i < n; i++) {
+        const HudPoint& a = copy[i - 1];
+        const HudPoint& b = copy[i];
+        if (!a.ok || !b.ok || a.colour != b.colour) continue;
+        if (std::fabs(a.x - b.x) > 0.30f || std::fabs(a.y - b.y) > 0.30f) continue;  // across the screen: a jump
+        float r, g, bl, al;
+        hudColour(a.colour, r, g, bl, al);
+        d->draw_line(d->ctx, a.x * d->viewport_width, a.y * d->viewport_height, b.x * d->viewport_width, b.y * d->viewport_height, r, g, bl,
+                     al, 2.5f);
+    }
+}
+
+// No aim line on the overlay (the table was left, or the game ended).
+void hudClear() {
+    if (!g_hudDraw.id) return;
+    g_hudSeq++;
+    g_hudN = 0;
+    g_hudSeq++;
 }
 
 // Dots along one path, the whole of it in at most 32, fading towards its far end. Spaced at least
@@ -3039,17 +3101,62 @@ void guidePathLights(const Snap& s, const nb::GuidePath& p, int r, int gr, int b
     }
 }
 
-void guideTick(const Snap& s, ULONGLONG now) {
-    if (!g_guide || g_guideDead) return;
-    if (g_phase == kIdle || g_inShot || !s.aiming || !s.cue) return;  // not while you aim
-    nb::XY balls[nb::kBalls];
-    bool on[nb::kBalls];
-    for (int i = 0; i < nb::kBalls; i++) {
-        balls[i] = nb::XY{s.b[i].x, s.b[i].y};
-        on[i] = s.b[i].on;
+// One path as screen points (0..1) for the overlay line, sampled every ~12 cm.
+void hudPath(const Snap& s, const nb::GuidePath& p, int colour, int& n) {
+    const float h = 0.02f;  // just over the cloth, as the light dots
+    for (int i = 1; i < p.n && n < kHudMax; i++) {
+        float x0 = p.at[i - 1].x, y0 = p.at[i - 1].y, x1 = p.at[i].x, y1 = p.at[i].y;
+        float len = std::hypot(x1 - x0, y1 - y0);
+        int steps = std::max(1, static_cast<int>(len / 0.12f));
+        for (int k = 1; k <= steps && n < kHudMax; k++) {
+            float u = static_cast<float>(k) / steps, tx = x0 + (x1 - x0) * u, ty = y0 + (y1 - y0) * u;
+            Vec3 at{s.origin[0] + s.right[0] * tx + s.fwd[0] * ty + s.up[0] * h, s.origin[1] + s.right[1] * tx + s.fwd[1] * ty + s.up[1] * h,
+                    s.origin[2] + s.right[2] * tx + s.fwd[2] * ty + s.up[2] * h};
+            float sx, sy;
+            int st = 0;
+            bool ok = project(at, sx, sy, st);
+            HudPoint& q = g_hudPts[n++];
+            q.x = sx;
+            q.y = sy;
+            q.colour = static_cast<uint8_t>(colour);
+            q.ok = ok && sx > 0.0f && sx < 1.0f && sy > 0.0f && sy < 1.0f ? 1 : 0;
+        }
     }
-    nb::AimGuide g = nb::aimGuide(balls, on, s.heading, g_guidePower, g_guideBounces);
-    if (!g.ok) return;
+}
+
+void guideTick(const Snap& s, ULONGLONG now) {
+    nb::AimGuide g;
+    bool draw = false;
+    if (g_guide && !g_guideDead && g_phase != kIdle && !g_inShot && s.aiming && s.cue && !(g_rl.restOpen && !g_rl.restDone)) {
+        bool held = g_guideHold;
+        if (held && nb::headingGap(s.heading, g_guideHoldHeading) >= 0.2f) {
+            g_guideHold = false;  // the cue has moved: the aim is live
+            held = false;
+        }
+        if (!held) {
+            nb::XY balls[nb::kBalls];
+            bool on[nb::kBalls];
+            for (int i = 0; i < nb::kBalls; i++) {
+                balls[i] = nb::XY{s.b[i].x, s.b[i].y};
+                on[i] = s.b[i].on;
+            }
+            g = nb::aimGuide(balls, on, s.heading, g_guidePower, g_guideBounces);
+            draw = g.ok;
+        }
+    }
+    if (g_hudDraw.id) {
+        // The line on VISE's overlay: the draw callback only draws the segments.
+        int n = 0;
+        g_hudSeq++;
+        if (draw) {
+            hudPath(s, g.cue, g.cue.mouth ? 3 : 0, n);
+            if (g.target >= 0) hudPath(s, g.object, g.object.pocket >= 0 ? 2 : 1, n);
+        }
+        g_hudN = n;
+        g_hudSeq++;
+        return;
+    }
+    if (!draw) return;
     if (g_verbose && now - g_guideLogAt >= 1000) {
         g_guideLogAt = now;
         logf("aim: heading %.1f (the sim's), power in the sim %.2f, the guide at %.1f: cue ball%s, the ball %d%s, cut %.0f", s.heading, s.power,
@@ -3184,6 +3291,10 @@ void engagedTick(const SimRef* sims, int n, ULONGLONG now) {
     }
     g_readFails = 0;
     ShotEvent ev = trackShot(s, now);
+    if (ev == kEnded) {
+        g_guideHold = true;  // no aim line until the cue moves again
+        g_guideHoldHeading = s.heading;
+    }
     if (!g_leftRack && !isDefaultRack(s)) g_leftRack = true;
     rulesTick(s, ev, now);
     switch (g_phase) {
@@ -3339,6 +3450,10 @@ void attach(const vise::Host& api, HMODULE module, const std::wstring& ini) {
     trap::g_icWanted = g_aiNine && g_aiIntercept;
     g_host = api;
     g_inv.bind(api);
+    if (api.has_overlay_draw() && api.register_hud(onHudDraw, nullptr, &g_hudDraw) == VISE_OK)
+        logf("aim: the guide is drawn as a line on VISE's overlay");
+    else
+        logf("aim: no overlay_draw on this VISE: the guide is dots of light");
     logf("loaded: mode %s, picker %s (%d s), keys 0x%02X/0x%02X, table within %.1f m, random rack %d, swap 8 and 9 %d, hud %d (%s%s%s, %.1f s), enforce %d, ai_nine %d, ai_intercept %d, rules %d, research %d%s%s; difficulty %d (seed 0x%llX), ball marker %d (%.1f s), aim guide %d (power %.1f, %d bounces)",
          g_mode == kChoose ? "choose" : g_mode == kAlways8 ? "8" : "9", g_picker == kPickMenu ? "menu" : "dpad", g_menuMs / 1000,
          g_key8, g_key9, g_tableDist, g_randomRack, g_swap89, g_hud,
@@ -3385,6 +3500,10 @@ void detach() {
     trap::shutdown();
     mailboxClose();
     research::close();
+    if (g_hudDraw.id) {
+        g_host.unregister_hud(g_hudDraw);
+        g_hudDraw = vise_handle_t{};
+    }
     // Natives cannot be called from here, so a list that is open at this very moment stays until
     // the game closes it. It is open for a few seconds at the start of a pool game only.
     logf("unloaded%s", g_menuOpen ? " (the choice list was open)" : "");

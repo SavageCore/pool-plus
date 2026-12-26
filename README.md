@@ -11,7 +11,9 @@ Three things for the pool (billiards) minigame, in one [VISE](https://github.com
 - **An extended aim guide** (`[aim] guide`, new in 3.1.0). While you aim, the cue ball's path is
   followed past the game's short hint - off the cushions, up to `bounces` - and the ball it will hit is
   followed from the contact on to a pocket or a cushion, so a pot shows as a line into the pocket. It
-  is drawn over the table as a dotted line of lights (the game's hint stays as it is).
+  is drawn as a line on VISE's 2D overlay (cool for the cue ball, red for a scratch, warm for the ball
+  hit, green for a pot; dots of light only when the host has no overlay drawing; the game's hint stays
+  as it is). No aim line is shown after a shot until you move the cue again.
 - **9-ball against the computer.** Before the break, pick 8-ball or 9-ball. In 9-ball the balls 1 to 9 are
   racked in a diamond, every shot is called by the WPA 9-ball rules, the game's own pool script is made to
   play by them (turns, fouls, ball in hand, the win on the 9), and the computer opponent plays the lowest
@@ -193,8 +195,8 @@ Read when the game starts. Pool+'s copy of the file has comments on every key.
 | `aim` | `power` | `3.0` | The power the cue path is followed at (0.5 to 7); the game's power is only known at the hit |
 | `aim` | `bounces` | `2` | Cushions the lines may come off (0 to 3) |
 | `aim` | `prompt` | `1` | While you aim, the floating line says which ball to go for: your group in 8-ball (*Spots* / *Stripes* / *the 8-ball* / *open table*) or the lowest ball in 9-ball |
-| `aim` | `brightness` | `1.0` | How bright the dots are (0.1 to 5) |
-| `aim` | `spacing` | `0.22` | Metres between the dots (0.08 to 0.6): small = a continuous line |
+| `aim` | `brightness` | `1.0` | How bright the fallback dots are (0.1 to 5), for a VISE without overlay drawing |
+| `aim` | `spacing` | `0.22` | Metres between the fallback dots (0.08 to 0.6): small = a continuous line |
 | `ai` | `difficulty` | `35` | How well the computer plays, 0 (a beginner) to 100 (near perfect) |
 | `ai` | `seed` | `0` | The seed of the computer's errors; `0` = new each session (logged), else replayable |
 | `rules` | `rules` | `1` | The rules takeover (above); `0` = the plugin calls 9-ball while the script rules 8-ball |
@@ -214,10 +216,12 @@ The camera:
 
 - **Not seen in the game yet:** the difficulty, the ball highlight (it uses
   `GRAPHICS::DRAW_LIGHT_WITH_RANGE`; if that fails three times in a row it switches itself off).
-- **The aim guide (3.1.0) is not seen in the game yet either.** Its dots are `DRAW_LIGHT_WITH_RANGE`
-  lights (as the marker's), and your aim is the simulation's cue heading (`+0xBD0A4`): the `aim:` lines in
-  `vise.log` show the heading it reads each second while you aim, so a heading that does not move with the
-  cue is easy to spot. The power is `[aim] power`, not the game's (the simulation keeps the last hit's).
+- **The aim guide (3.1.0)** is a line drawn on VISE's overlay (`vise_draw_api_v1::draw_line`, ABI 1.4+);
+  on a host without overlay drawing it falls back to `DRAW_LIGHT_WITH_RANGE` dots (as the marker's), and
+  `vise.log` says which one is in use at load (`aim: the guide is drawn as a line on VISE's overlay`).
+  Your aim is the simulation's cue heading (`+0xBD0A4`): the `aim:` lines in `vise.log` show the heading it
+  reads each second while you aim, so a heading that does not move with the cue is easy to spot. The power
+  is `[aim] power`, not the game's (the simulation keeps the last hit's).
 - **A refused notice** (the game refuses them while its camera shows the computer's shot) is shown a few
   seconds late, or, if the game keeps refusing for 6 s or a newer call comes, not at all (it is in
   `vise.log`).
