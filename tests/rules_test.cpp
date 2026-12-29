@@ -1437,19 +1437,21 @@ int main() {
         CHECK(bihLogAllowed(false, 0, false));
         CHECK(!bihLogAllowed(true, 5000, true));
     }
-    {   // the ball 8 group: remembered when written, put back for 8-ball
+    {   // the ball 8 group and the groups-out bit: remembered when written, put back for 8-ball
         FakeGame g;
         take::View v;
         CHECK(g.view(v) == nullptr);
         take::Write w[take::kMaxBaseWrites];
         int n = take::planBase(v, w, take::kMaxBaseWrites);
-        uint64_t wrote = 0;
+        uint64_t wrote = 0, flagsWrote = 0;
         for (int i = 0; i < n; i++) {
             if (take::isGroup8Write(w[i])) wrote = w[i].addr;
+            if (take::isGroupsOutWrite(w[i])) flagsWrote = w[i].addr;
             g.mem.apply(w[i]);
         }
         CHECK(wrote == g.entry(8) + take::kEntryGroup);
-        CHECK(g.view(v) == nullptr && v.ball[8].group == take::kSolids);
+        CHECK(flagsWrote == g.game + take::kGameFlags);
+        CHECK(g.view(v) == nullptr && v.ball[8].group == take::kSolids && (v.flags & take::kGroupsOut));
         take::Write back;
         CHECK(take::planRestore8(v, wrote, back));
         CHECK(back.was == static_cast<uint32_t>(take::kSolids) && back.now == static_cast<uint32_t>(take::kOnThe8) && back.addr == wrote);
@@ -1458,9 +1460,31 @@ int main() {
         CHECK(!take::planRestore8(v, wrote, back));               // already "on the 8"
         CHECK(!take::planRestore8(v, 0, back));                   // nothing written in this session
         CHECK(!take::planRestore8(v, wrote + 0x20, back));        // another cell
+        // 1.7.2: the groups-out bit set in 9-ball leaks into the next 8-ball game's flags (2026-12-29 log: 0x20048800)
+        take::Write flagsBack;
+        CHECK(take::planRestoreFlags(v, true, flagsBack));
+        CHECK(flagsBack.addr == g.game + take::kGameFlags && flagsBack.was == v.flags &&
+              flagsBack.now == (v.flags & ~take::kGroupsOut) && take::isFlagsRestoreWrite(flagsBack));
+        g.mem.apply(flagsBack);
+        CHECK(g.view(v) == nullptr && !(v.flags & take::kGroupsOut) && (v.flags & 0x28828800u) == 0x28828800u);
+        CHECK(!take::planRestoreFlags(v, true, flagsBack));       // bit 18 already clear
+        CHECK(!take::planRestoreFlags(v, false, flagsBack));      // nothing written in this session
+        // the other base writes and both restores are not taken for the flags write
+        for (int i = 0; i < n; i++)
+            if (w[i].addr != flagsWrote) CHECK(!take::isGroupsOutWrite(w[i]));
+        CHECK(!take::isGroupsOutWrite(flagsBack) && !take::isFlagsRestoreWrite(w[0]));
         // the players' group writes are not taken for the 8's
         for (int i = 0; i < n; i++)
             if (w[i].addr != wrote) CHECK(!take::isGroup8Write(w[i]));
+        // the leaked state of the 2026-12-29 log: the next 8-ball game starts with bit 18 still set (0x20048800)
+        FakeGame g2;
+        g2.mem.put<uint32_t>(g2.game + take::kGameFlags, 0x20048800u);
+        take::View v2;
+        CHECK(g2.view(v2) == nullptr);
+        CHECK(take::planRestoreFlags(v2, true, flagsBack));
+        CHECK(flagsBack.was == 0x20048800u && flagsBack.now == 0x20008800u);
+        g2.mem.apply(flagsBack);
+        CHECK(g2.view(v2) == nullptr && v2.flags == 0x20008800u);
     }
 
     // ---- 1.8.0: the opponent's skill (src\skill.hpp) -------------------------------------------------------------

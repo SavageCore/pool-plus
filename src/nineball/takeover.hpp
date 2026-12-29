@@ -353,6 +353,22 @@ inline bool planRestore8(const View& v, uint64_t wroteAt, Write& out) {
     return true;
 }
 
+// 1.7.2: the "groups given out: never" bit (bit 18) the takeover sets during a 9-ball game leaks into the next
+// 8-ball game too (vise.log 2026-12-29: after a 9-ball game the next 8-ball game's first hit read flags
+// 0x20048800, bit 18 still set, so 15078B never gave out groups and the game stayed on "open table" all game).
+// Clear it once at the first hit of the 8-ball game, before the balls move.
+inline bool isGroupsOutWrite(const Write& w) {
+    return w.width == 4 && (w.now & kGroupsOut) && !(w.was & kGroupsOut) && (w.now & ~kGroupsOut) == w.was;
+}
+inline bool planRestoreFlags(const View& v, bool pending, Write& out) {
+    if (!pending || !(v.flags & kGroupsOut)) return false;
+    out = Write{v.game + kGameFlags, 4, v.flags, v.flags & ~kGroupsOut, "game flags: clear bit 18 (8-ball again: groups are given out)"};
+    return true;
+}
+inline bool isFlagsRestoreWrite(const Write& w) {
+    return w.width == 4 && (w.was & kGroupsOut) && !(w.now & kGroupsOut) && (w.was & ~kGroupsOut) == w.now;
+}
+
 // The 9 put back on the table by the plugin: its state "on the table" again (the script set it down or off the
 // table), so the script sees it when it places the cue ball, rests the balls and pots it again. false: nothing.
 inline bool planRespot(const View& v, int slot, Write& out) {

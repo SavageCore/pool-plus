@@ -1940,6 +1940,7 @@ bool rulesWrite(const nb::take::Write& w, const char* when) {
     bool ok = trap::rulesPut(w.addr, w.width, w.was, w.now, &found);
     (ok ? g_rl.writes : g_rl.failed)++;
     if (ok && nb::take::isGroup8Write(w)) trap::g_rules8Group = w.addr;
+    if (ok && nb::take::isGroupsOutWrite(w)) trap::g_rules8Flags = 1;
     if (ok)
         logf("rules: %s: write %s: [0x%llX] %0*X -> %0*X: done", when, w.what, static_cast<unsigned long long>(w.addr), w.width * 2, w.was,
              w.width * 2, w.now);
@@ -2034,10 +2035,11 @@ void rulesDrainHits() {
                 g_eightGame = r.game;
             }
             if (!g_rl.eightLogged || r.nWrites) {
-                logf("rules: 8-ball game: at the hit: flags 0x%08X (bit 29 %d), game over %u, winner %d; the ball 8 group %s; this session's ball 8 "
-                     "write %s",
-                     v.flags, (v.flags >> 29) & 1, v.over, v.winner, nb::take::groupName(v.ball[8].group),
-                     trap::g_rules8Group ? "still to be put back" : "none (or put back)");
+                logf("rules: 8-ball game: at the hit: flags 0x%08X (bit 29 %d, bit 18 %d), game over %u, winner %d; the ball 8 group %s; this session's "
+                     "ball 8 write %s, groups-out bit %s",
+                     v.flags, (v.flags >> 29) & 1, (v.flags & nb::take::kGroupsOut) != 0, v.over, v.winner, nb::take::groupName(v.ball[8].group),
+                     trap::g_rules8Group ? "still to be put back" : "none (or put back)",
+                     trap::g_rules8Flags ? ((v.flags & nb::take::kGroupsOut) ? "still to be cleared" : "none (or cleared)") : "none (or never set)");
                 rulesLogBalls("at the hit of an 8-ball game", v);
             }
             g_rl.eightLogged = true;
@@ -2045,8 +2047,13 @@ void rulesDrainHits() {
                 const nb::take::Write& w = r.writes[k];
                 logf("rules: 8-ball game: at the hit: write %s: [0x%llX] %08X -> %08X: %s (the cell held %08X)", w.what,
                      static_cast<unsigned long long>(w.addr), w.was, w.now, r.done[k] ? "done" : "NOT done", r.found[k]);
-                if (r.done[k] || r.found[k] == static_cast<uint32_t>(nb::take::kOnThe8)) trap::g_rules8Group = 0;
+                if (nb::take::isFlagsRestoreWrite(w)) {
+                    if (r.done[k] || !(r.found[k] & nb::take::kGroupsOut)) trap::g_rules8Flags = 0;
+                } else if (nb::take::isGroup8Write(w)) {
+                    if (r.done[k] || r.found[k] == static_cast<uint32_t>(nb::take::kOnThe8)) trap::g_rules8Group = 0;
+                }
             }
+            if (trap::g_rules8Flags && !(v.flags & nb::take::kGroupsOut)) trap::g_rules8Flags = 0;  // nothing leaked into this game
             continue;
         }
         g_rl.hits++;
@@ -2091,6 +2098,7 @@ void rulesDrainHits() {
             const nb::take::Write& w = r.writes[k];
             (r.done[k] ? g_rl.writes : g_rl.failed)++;
             if (r.done[k] && nb::take::isGroup8Write(w)) trap::g_rules8Group = w.addr;
+            if (r.done[k] && nb::take::isGroupsOutWrite(w)) trap::g_rules8Flags = 1;
             if (r.done[k])
                 logf("rules: at the hit: write %s: [0x%llX] %0*X -> %0*X: done", w.what, static_cast<unsigned long long>(w.addr), w.width * 2, w.was,
                      w.width * 2, w.now);

@@ -91,7 +91,9 @@ ball's path stopping at the blocker, and the cut angle.
 - **The win on the 9** waits until the cue ball can no longer follow it in; a foul that undoes the win
   clears game over first. A 9 that drops after the script ruled is spotted, the turn as the script gave it.
 - **The 8's group** ("solids" in 9-ball) is put back to "on the 8" when the game is left and at the hits of
-  an 8-ball game (it leaked into the next game). `rules: bih:` no longer logs the struck cue ball.
+  an 8-ball game (it leaked into the next game). **The groups-out bit** (flags bit 18, "groups given out:
+  never") is cleared at the first hit of the next 8-ball game: it leaked too, and the script stayed on
+  "open table" for the whole 8-ball game after a 9-ball game. `rules: bih:` no longer logs the struck cue ball.
 - `menu_seconds` defaults to 10.
 
 Built and tested offline (624 checks); not seen in the game yet.
