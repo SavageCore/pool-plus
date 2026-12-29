@@ -2707,14 +2707,19 @@ void eightAdvanceTurn(const nb::ShotFacts& f, const Snap& s, bool assignedNow) {
     const int turn = g_eightTurnSide;
     const int32_t cur = v.group[0];
     const bool cueDown = nb::wentDown(0, before, after, f);
+    auto toastFor = [](int32_t g) {
+        hint("8-BALL", g == nb::take::kSolids ? "Spots to play." : g == nb::take::kStripes ? "Stripes to play." : "On the 8-ball.", 3.0f);
+    };
     if (assignedNow) {  // this shot just gave out the groups: the shooter keeps the turn unless he scratched
         if (cueDown && turn == 0) {
             g_eightTurnSide = 1;
+            const int32_t nextGroup = cleared(1) ? nb::take::kOnThe8 : sideGroup[1];
             if (rulesWrite(nb::take::Write{v.player[0] + nb::take::kPlayerGroup, 4, static_cast<uint32_t>(cur),
-                                           static_cast<uint32_t>(cleared(1) ? nb::take::kOnThe8 : sideGroup[1]),
-                                           "group -> the other player's (turn passes, one controller)"},
-                           "8-ball hot-seat"))
+                                           static_cast<uint32_t>(nextGroup), "group -> the other player's (turn passes, one controller)"},
+                           "8-ball hot-seat")) {
                 logf("rules: 8-ball hot-seat: scratch on the giving-out shot: the turn passes");
+                toastFor(nextGroup);
+            }
         }
         return;
     }
@@ -2733,12 +2738,17 @@ void eightAdvanceTurn(const nb::ShotFacts& f, const Snap& s, bool assignedNow) {
     const int next = keep ? turn : 1 - turn;
     const int32_t nextGroup = cleared(next) ? nb::take::kOnThe8 : sideGroup[next];
     g_eightTurnSide = next;
-    if (nextGroup == cur) return;
+    if (nextGroup == cur) {
+        if (next != turn) toastFor(nextGroup);  // both sides on the 8: the cell cannot change, the turn still passed
+        return;
+    }
     if (rulesWrite(nb::take::Write{v.player[0] + nb::take::kPlayerGroup, 4, static_cast<uint32_t>(cur), static_cast<uint32_t>(nextGroup),
                                    keep ? "group -> on the 8 (sides cleared, one controller)" : "group -> the other player's (turn passes, one controller)"},
-                   "8-ball hot-seat"))
+                   "8-ball hot-seat")) {
         logf("rules: 8-ball hot-seat: shot %d %s: %s", g_shots, foul ? "was a foul, turn passes" : keep ? "keeps the turn" : "missed, turn passes",
              nb::take::groupName(nextGroup));
+        if (next != turn || nextGroup == nb::take::kOnThe8) toastFor(nextGroup);
+    }
 }
 
 void shotEnded(const Snap& s, ULONGLONG now) {

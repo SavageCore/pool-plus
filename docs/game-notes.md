@@ -679,7 +679,10 @@ open-table pot handling.
   opponent object exists): a pot of your own balls keeps the turn, a miss or a foul (scratch, no hit,
   wrong first ball, no cushion and nothing down, a jumped ball) passes it to the other group, and a side
   that has cleared its balls becomes "on the 8" as 090330 does. The prompt reads that cell live, so it
-  shows Spots/Stripes for whoever is to play, and the script's own group foul checks apply to them.
+  shows Spots/Stripes for whoever is to play, and the script's own group foul checks apply to them. A pass
+  (or reaching the 8) also posts a "Spots/Stripes to play" / "On the 8-ball" notice. The native "move cue
+  ball" line at this table is its standing placement option while aiming (the cue ball is never placed by
+  the game between shots there, fouls included), not a foul ruling by itself.
 - **Menu, third retest.** With only the delayed settling set, a fast A press landed inside the 5-tick
   quiet window after opening: the list still showed the leftover row (9-Ball) while `g_menuRow` was
   8-Ball, and 8-ball started. `menuTick` now ignores A while a settling set is pending (logged once per
