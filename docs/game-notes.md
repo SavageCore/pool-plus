@@ -616,3 +616,94 @@ is one of the three pool kinds the program's constant pool holds (`0x931B0408`, 
   Everything else in the view stays as strictly checked as before; `planEnd` writes game over and winner
   as for 8-ball's kind, which lets the script's end path (`19AB16` -> `STAT_POOL_GAME_ENDED`) run and
   the mission offer its retry/quit choice.
+
+### After a 9-ball game: the next 8-ball game stayed on "open table" (issue #2, 2026-12-29)
+
+In the same Tequila session the win worked (shot 14 wrote game over and winner; retry/quit appeared). The
+user then chose retry and 8-Ball. At the first hit of that 8-ball game the log read `flags 0x20048800 (bit 29
+1), game over 0, winner -1; the ball 8 group on the 8`, and the ball table showed every ball in its right
+group (`1 sT`, `8 8T`, `9 tT`, ...). Yet the prompt showed "Open table" for the rest of the game, also after
+a stripe (the 9) was potted, so the script never gave out groups. Bit 18 (`kGroupsOut`, "groups given out:
+never"), ORed in by the 9-ball takeover by `planBase`, had survived into the new game's flags (stock opening
+flags are `0x28828800`, bit 18 clear); 15078B then skips the group assignment and 102CC5 skips the
+open-table pot handling.
+
+- `isGroupsOutWrite` / `isFlagsRestoreWrite` / `planRestoreFlags` (takeover.hpp): the pending restore
+  `g_rules8Flags` is set whenever the takeover's flags write (at a hit or from the tick) succeeds. At the
+  first hit of the next 8-ball game `planRestoreFlags` clears bit 18 from the current `v.flags`
+  (compare-and-swap on `game + kGameFlags`); if the compare-and-swap misses because other flag bits changed,
+  the pending restore stays and is tried at the next hit. It is dropped once the write succeeds, the cell
+  already has bit 18 clear, or a hit shows bit 18 was not leaked. The 8-ball hit line logs bit 18 and the
+  restore state.
+- `g_rules8Group` (ball 8 group "solids" -> "on the 8") works as before; both restores can be written at
+  the same hit.
+- **Retest (same day): that arming was not enough.** In the retest's 9-ball game hit 1 already read flags
+  `0x00048800` (bit 18 set before the takeover wrote anything), so `planBase` made no flags write,
+  `isGroupsOutWrite` never fired, `g_rules8Flags` stayed 0, and the next 8-ball game again read
+  `0x20048800` at its first hit and stayed on "open table" for 22 shots (`groups-out bit none (or never
+  set)`). The pending restore is now armed whenever bit 18 is *seen* in a 9-ball game (`groupsOutSeen`:
+  at the hit in `trap.hpp`, in the drained hit record and in `rulesTick`), whether the takeover wrote it or
+  it was already there. `planRestoreFlags` also requires both players still open (`groupsStillOpen`): once
+  the script itself has given out groups it sets bit 18 (15078B) and that write stands. Regression checks
+  cover the `0x00048800` sighting -> `0x20048800` -> `0x20008800` path and the groups-given-out case.
+- **Second retest (same day): clearing at the break hit fired but was still not enough.** The menu picks
+  were right and the log shows the bit 18 clear written at the 8-ball game's first hit
+  (`0x20048800 -> 0x20008800: done`), yet the table stayed open: the break potted a solid and a stripe
+  (the game's own "open table" toast, correctly), a solid potted on shot 2 and another on shot 4 changed
+  nothing, and the prompt reads the live player group, so the script truly never assigned. Clearing bit 18
+  *before* the break lets the break pots set bits 7/8 (both, here) and lets the break ruling poison later
+  shots ("both: neither", and a bit 18 set again). The restore now (1.7.4) leaves the break hit itself
+  alone (`g_rules8Live` arms after the first 8-ball hit is drained), stays pending through the whole
+  open-table phase, and at later hits clears bit 18 *and* bits 7/8 (`openTableLeakMask`) while both groups
+  are still open; it drops once groups are given out or a hit finds no leak bits. Every 8-ball hit now logs
+  flags (bits 29/18/7/8) and both player groups, so a further failure shows exactly which bits the script
+  presents at each hit.
+
+- **Menu while walking (same retest).** Walking to the table with the analogue stick also moved the
+  game's list highlight (the frontend takes stick input the script control does not report the same way),
+  so a pick could land on the other row. The choice menu now opens only once the player has been still
+  for a few ticks (`menuSettleOpen`, 5 s fallback), the direct pad reads include stick deflection edges
+  (held at open is not a press, as before), and A stays gated until the settling set lands.
+- **Menu, third retest.** With only the delayed settling set, a fast A press landed inside the 5-tick
+  quiet window after opening: the list still showed the leftover row (9-Ball) while `g_menuRow` was
+  8-Ball, and 8-ball started. `menuTick` now ignores A while a settling set is pending (logged once per
+  opening), so the pick can only happen once the shown row is the plugin's row; the immediate post-open
+  set is back as well (it may land at once, the delayed set remains authoritative).
+
+### The list menu's highlight (2026-12-29)
+
+The user reported that picking 9-Ball in the list menu sometimes left the 8-ball rack, while picking 8-Ball
+once started 9-ball. The list can open on the row left from an earlier visit (here the second row), and the
+plugin set the highlight once before opening and again five ticks later; `g_menuRow` started at 0 (8-Ball),
+so the screen could show 9-Ball while A picked 8-Ball, and d-pad presses moved the game's highlight as well
+as the plugin's. `menuOpen` now sets the highlight again once the list is open, `menuTick` sets it to
+`g_menuRow` every tick (the row shown is the row A picks), and `menuPressed` keeps the held state as
+`held || just` so a press seen once as "just pressed" and next tick as held counts once.
+
+**Retest (same day): setting it every tick was wrong too.** VISE's own
+`scripts\lib\list_menu_helpers.luau` (the reference implementation for this menu on 1.0.2.1) warns that
+setting the highlight on the tick of a d-pad press moves it twice: the game applies its own press movement
+after the plugin's absolute set, so with two rows the shown row ends up opposite the plugin's `g_menuRow`
+and A picks the game opposite the one shown (the retest: navigated to what was shown as 8-Ball, 9-ball
+started; the log's highlighted lines and the eventual rack disagree with the screen). The plugin now
+follows the helper exactly (`g_menuSync`): the highlight is set before opening, then again only once the
+buttons have been quiet - 5 ticks after opening, 15 ticks after a press (the press tick counts as the
+first) - so the game's own movement lands first and the set only corrects a list that opened on the wrong
+row or a press the game missed. Nothing is set on a press tick, and nothing is set every tick.
+
+### Opponent tables: the AI-intercepted shot stood the takeover down (2026-12-29, pool-004)
+
+At a table with an opponent object (`game+0x160` present, both groups open at hit 1, flags
+`0x00828800`), the first computer shot the plugin took over (`ai_nine`) fired the hit breakpoint a second
+time for its own `HIT_POOL_CUE_BALL` call, with no script register. That record read "not called by a
+script", the drain treated it as a failed check and stood the takeover down for the rest of the game: the
+script played its own 8-ball rules on the 9-ball rack (balls 10-15 parked off the table), and because the
+8's entry state was still "down" from the takeover, its pocket callback ignored the ball when it was
+potted (`not on the table: return`), so the game never ended with every ball down and the prompt on the 8.
+
+- `rulesAtHit` now returns at once when `ri.reg < 0`: that call is the plugin's own intercept re-play of
+  the same shot, whose script call already produced the record and the base writes. No record, no stand-down.
+- The ball 8 *state* write leaks like the group write on any mid-game stand-down, so it is now remembered
+  (`g_rules8State`, `isBall8StateWrite`) and put back to "on the table" at 8-ball hits and when the game is
+  left (`planRestoreState8`), as the group already was. With the intercept fix the stand-down should not
+  happen at opponent tables at all; the restore covers other stand-down causes.

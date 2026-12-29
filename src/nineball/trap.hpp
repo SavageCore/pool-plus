@@ -351,7 +351,7 @@ struct RulesRec {
     const char* why;       // why not
     char detail[160];
     uint64_t self, game, code;
-    bool eight;            // 1.7.1: a hit in a game that is not a 9-ball game (only the ball 8 group put back)
+    bool eight;            // 1.7.1: a hit in a game that is not a 9-ball game (only the 9-ball leaks put back)
     nb::take::View v;      // the objects as read before the writes (1.7.0: logged at the hit)
     int nWrites;
     nb::take::Write writes[nb::take::kMaxBaseWrites];
@@ -362,6 +362,9 @@ constexpr int kRulesRing = 16;
 bool g_rulesOn;                 // the ini: [rules] rules = 1
 volatile LONG g_rulesNine;      // the tick: this is a 9-ball game the takeover may act in
 volatile uint64_t g_rules8Group; // 1.7.1: the ball 8 group cell this session set "solids" (0 none, or put back)
+volatile uint64_t g_rules8State; // the ball 8 state cell this session set "down" in a 9-ball game (0 none, or put back)
+volatile LONG g_rules8Flags;     // 1.7.2/1.7.3: bit 18 was seen in a 9-ball game (set by the takeover, or already set at its first hit); clear it at the next 8-ball hit while groups are still open
+volatile LONG g_rules8Live;      // 1.7.4: the tick has drained the first (break) hit of the current 8-ball game; the flags restore runs only from the next hit on, so the break itself keeps the script's stock handling
 uint64_t g_rulesCodeOk;         // the code start whose signatures matched (0 none yet)
 uint64_t g_rulesCodeBad;        // ... or did not
 int g_rulesBadSig = -1;
@@ -408,14 +411,19 @@ int rulesCode(uint64_t code) {
 }
 
 void rulesAtHit(const RunInfo& ri, bool nine) {
+    // Not called by a script: this is the plugin's own AI-intercept shot call (the HIT_POOL_CUE_BALL native
+    // called from the tick to replace the computer's shot), not a new script hit -- the script's own call for
+    // this shot already produced the record (and the base writes). Recording it as a failed check stood the
+    // whole takeover down at the first computer shot of every opponent-table 9-ball game (2026-12-29 log at
+    // pool-004: "not called by a script" then stand down, script playing 8-ball on a 9-ball rack from there).
+    if (ri.reg < 0) return;
     RulesRec r{};
     r.eight = !nine;
     r.ms = GetTickCount64();
     r.self = ri.self;
     r.code = ri.code;
     r.why = nullptr;
-    if (ri.reg < 0) r.why = "not called by a script";
-    else if (ri.hash != nb::take::kPoolProgram) r.why = "not the pool program";
+    if (ri.hash != nb::take::kPoolProgram) r.why = "not the pool program";
     else {
         int bad = rulesCode(ri.code);
         if (bad >= 0) {
@@ -428,11 +436,14 @@ void rulesAtHit(const RunInfo& ri, bool nine) {
     r.game = v.game;
     r.ok = r.why == nullptr;
     if (r.ok && !nine) {
-        if (nb::take::planRestore8(v, g_rules8Group, r.writes[0])) {
-            r.nWrites = 1;
-            r.done[0] = rulesPut(r.writes[0].addr, r.writes[0].width, r.writes[0].was, r.writes[0].now, &r.found[0]);
-        }
+        if (nb::take::planRestore8(v, g_rules8Group, r.writes[r.nWrites])) r.nWrites++;
+        if (nb::take::planRestoreState8(v, g_rules8State, r.writes[r.nWrites])) r.nWrites++;
+        if (nb::take::planRestoreFlags(v, g_rules8Flags != 0 && g_rules8Live != 0, r.writes[r.nWrites])) r.nWrites++;
+        for (int i = 0; i < r.nWrites; i++)
+            r.done[i] = rulesPut(r.writes[i].addr, r.writes[i].width, r.writes[i].was, r.writes[i].now, &r.found[i]);
     } else if (r.ok) {
+        // 1.7.3: arm the bit 18 restore on sight, even when bit 18 was already set before any write of ours.
+        if (nb::take::groupsOutSeen(v)) InterlockedExchange(&g_rules8Flags, 1);
         r.nWrites = nb::take::planBase(v, r.writes, nb::take::kMaxBaseWrites);
         for (int i = 0; i < r.nWrites; i++)
             r.done[i] = rulesPut(r.writes[i].addr, r.writes[i].width, r.writes[i].was, r.writes[i].now, &r.found[i]);
@@ -1189,6 +1200,7 @@ void gameFound() {
 }
 
 void gameLeft() {
+    g_rules8Live = 0;  // 1.7.4: the next 8-ball game's break hit is not restored either
     if (g_resOn) {
         drainEvents();
         watchEvent("game_end", "the plugin saw the game end");
