@@ -98,7 +98,9 @@ ball's path stopping at the blocker, and the cut angle.
   1.7.2 retest hit 1 of the 9-ball game already had bit 18 set (`0x00048800`), no takeover write armed the
   restore, and the next 8-ball game was stuck again. Clearing it at the break hit alone was still not
   enough (the break pots left bits 7/8 stale), so the break hit is left to the script and later hits clear
-  bit 18 and bits 7/8 while the table is open. `rules: bih:` no longer logs the struck cue ball.
+  bit 18 and bits 7/8 while the table is open. At a table with no opponent object (the solo table) the
+  script sets bit 18 from the start and never gives out groups at all; there the plugin gives them out
+  itself when a shot pots balls of a single kind. `rules: bih:` no longer logs the struck cue ball.
 - `menu_seconds` defaults to 10.
 
 Built and tested offline (624 checks); not seen in the game yet.
@@ -199,7 +201,9 @@ With `rules = 0`, turns, groups and the end of the game are the game's 8-ball on
   `list_menu_helpers` protocol for the highlight: it sets the game's highlight only once the buttons have
   been quiet (5 ticks after opening, 15 after a press), never on a press tick and never every tick - the
   game moves the highlight itself on a d-pad press, and setting it on the press tick moves it twice, which
-  left the shown row opposite the row A picks. Once the break is hit, the choice is over.
+  left the shown row opposite the row A picks. A is also ignored while a settling set is still pending, so
+  a fast press cannot pick the row the list opened on before the highlight lands on the plugin's row.
+  Once the break is hit, the choice is over.
 - **The rack.** For 9-ball the balls 1 to 9 are put in a diamond: the 1 in front on the foot spot,
   the 9 in the middle, the others in a random order. The balls 10 to 15 are taken off the table.
   Picking 8-ball again before the break puts the game's own rack back.

@@ -1285,6 +1285,7 @@ int g_menuRow;
 // 5 ticks after opening (a set made just before opening is sometimes ignored and the list opens on the row left
 // over from an earlier visit) and 15 ticks after a press. -1: no set pending.
 int g_menuSync = -1;
+bool g_menuEarlyLogged;  // an A press was ignored while the list was still settling (logged once per opening)
 constexpr int kMenuQuietAfterOpen = 5, kMenuQuietAfterPress = 15;
 ULONGLONG g_menuUntil;
 uint64_t g_setLabel, g_clearLabel;
@@ -1382,10 +1383,15 @@ bool menuOpen(ULONGLONG now) {
     const uint32_t ctl[4] = {kMenuUp, kMenuDown, kMenuAccept, kMenuCancel};
     for (int i = 0; i < 4; ++i) g_menuHeld[i] = padState(N::PAD::IS_CONTROL_PRESSED, ctl[i]);
     // A highlight set just before opening is sometimes ignored (the list opens on whatever row it had
-    // before, in 1.0.2.1 the second one): menuTick sets it again once the buttons have been quiet for
-    // kMenuQuietAfterOpen ticks (see g_menuSync above; setting it every tick, or on the tick of a
-    // press, moves the game's own highlight a second time and the shown row ends up opposite the pick).
+    // before, in 1.0.2.1 the second one): set it again at once (it may land) and let menuTick set it once
+    // more once the buttons have been quiet for kMenuQuietAfterOpen ticks (see g_menuSync above; setting
+    // it on the tick of a press moves the game's own highlight a second time and the shown row ends up
+    // opposite the pick). menuTick also ignores A while that settling set is still pending, so a fast
+    // press cannot pick the row left over from an earlier visit (2026-12-29 retest: shown 9-Ball, 8-ball
+    // started, because A landed inside the quiet window).
+    (void)g_inv.invoke_void(N::HUD::_SET_ENTITY_LIST_MENU_HIGHLIGHT, static_cast<int32_t>(g_menuRow));
     g_menuSync = kMenuQuietAfterOpen;
+    g_menuEarlyLogged = false;
     g_menuUntil = now + g_menuMs;
     logf("menu: shown (8-Ball, 9-Ball), closes by itself after %d s", g_menuMs / 1000);
     return true;
@@ -1417,9 +1423,18 @@ int menuTick(ULONGLONG now) {
         logf("menu: %s highlighted (row %d, %s)", kMenuWords[g_menuRow], g_menuRow + 1, up ? "up" : "down");
     }
     if (menuPressed(2, kMenuAccept)) {
-        int game = g_menuRow == 1 ? 9 : 8;
-        menuClose("picked");
-        return game;
+        if (g_menuSync > 0) {
+            // The settling set has not landed yet: the row on screen may still be the one the list opened
+            // on, not g_menuRow. Ignore this press (it is not retried: press A again once the list settles).
+            if (!g_menuEarlyLogged) {
+                g_menuEarlyLogged = true;
+                logf("menu: A ignored (the list is still settling on row %s)", kMenuWords[g_menuRow]);
+            }
+        } else {
+            int game = g_menuRow == 1 ? 9 : 8;
+            menuClose("picked");
+            return game;
+        }
     }
     if (menuPressed(3, kMenuCancel)) {
         menuClose("back");
@@ -1930,6 +1945,7 @@ RulesState g_rl;
 // The prompt ([aim] prompt) reads the pool objects in 8-ball games too, where the rules feature
 // keeps no view of its own: the objects of the last 8-ball hit are kept here.
 uint64_t g_eightSelf, g_eightGame;
+bool g_eightAssigned;  // 1.7.5: groups were given out in this 8-ball game (by the script or by eightGiveGroups)
 
 bool rulesActive() { return g_rulesWanted && g_rl.seen && !g_rl.off; }
 
@@ -1937,6 +1953,7 @@ void rulesReset() {
     g_rl = RulesState{};
     trap::g_rulesNine = 0;
     trap::g_rules8Live = 0;  // 1.7.4: a new game starts at its break hit again (no flags restore there)
+    g_eightAssigned = false;
 }
 
 void rulesStandDown(const char* why, const char* detail) {
@@ -2619,6 +2636,36 @@ void nineBallRuling(const nb::ShotFacts& f, const Snap& s) {
     hint("9-BALL", body, 4.0f);
 }
 
+// 1.7.5: in an 8-ball game, if this shot potted balls of exactly one kind while both groups are still open and
+// the script has not given out groups (at the solo table it never does: no opponent object, bit 18 set from the
+// start), give them out as 15078B would. Ball 8 itself decides nothing here: only slots 1-7 / 9-15 count.
+void eightGiveGroups(const nb::ShotFacts& f, const Snap& s) {
+    if (!g_rulesWanted || g_phase != kWatch8 || g_eightAssigned || !g_eightSelf) return;
+    int solids = 0, stripes = 0;
+    for (int i = 1; i < nb::kBalls; i++) {
+        if (!nb::wentDown(i, tableState(g_before), tableState(s), f)) continue;
+        if (i < 8) solids++;
+        else if (i > 8) stripes++;
+    }
+    if ((solids == 0) == (stripes == 0)) return;  // nothing down, or both kinds (15078B: neither)
+    nb::take::View v;
+    char why[160];
+    if (nb::take::readView([](uint64_t a, void* out, size_t n) { return rd(static_cast<uintptr_t>(a), out, n); }, g_eightSelf, v, why, sizeof(why))) return;
+    if (!nb::take::groupsStillOpen(v)) {
+        g_eightAssigned = true;  // the script gave them out itself
+        return;
+    }
+    int side = g_byPlayer ? 0 : 1;
+    if (side == 1 && !v.player[1]) side = 0;  // no opponent object: the shot was yours
+    nb::take::Write w[3];
+    int n = nb::take::planGiveGroups(v, side, solids > 0 ? nb::take::kSolids : nb::take::kStripes, w, 3);
+    if (!n) return;
+    const char* when = v.player[1] ? "giving out the groups (the script has not yet)" : "giving out the groups (no opponent object at this table)";
+    bool ok = false;
+    for (int i = 0; i < n; i++) ok = rulesWrite(w[i], when) || ok;
+    if (ok) g_eightAssigned = true;
+}
+
 void shotEnded(const Snap& s, ULONGLONG now) {
     if (!g_shotMoved) {
         logf("shot %d: the frame counter restarted but no ball moved in 3 s: not a shot", g_shots);
@@ -2626,7 +2673,8 @@ void shotEnded(const Snap& s, ULONGLONG now) {
         return;
     }
     bool watchOnly = g_phase != kPlay9;
-    if (!watchOnly || g_log8) {
+    const bool giveGroups = watchOnly && g_rulesWanted && g_phase == kWatch8 && !g_eightAssigned;  // 1.7.5
+    if (!watchOnly || g_log8 || giveGroups) {
         nb::ShotFacts f;
         if (!readFacts(f)) {
             logf("shot %d: the game's record of the shot could not be read", g_shots);
@@ -2634,6 +2682,7 @@ void shotEnded(const Snap& s, ULONGLONG now) {
         } else {
             describeShot(f, s, now);
             if (!watchOnly) nineBallRuling(f, s);
+            else if (giveGroups) eightGiveGroups(f, s);
         }
     }
     research::event("shot_end", facts(s));

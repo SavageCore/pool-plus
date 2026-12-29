@@ -1523,6 +1523,36 @@ int main() {
         CHECK(g4.view(v4) == nullptr && !take::groupsStillOpen(v4));
         CHECK(!take::planRestoreFlags(v4, true, flagsBack));
         CHECK(!take::planRestoreFlags(v4, armedOnSight, flagsBack));
+        // 1.7.5: the solo table (no opponent object) never gives out groups itself; the plugin does, as 15078B would
+        take::Write gw[3];
+        FakeGame g6;
+        take::View v6;
+        CHECK(g6.view(v6) == nullptr);
+        int ng = take::planGiveGroups(v6, 0, take::kSolids, gw, 3);
+        CHECK(ng == 3);
+        CHECK(gw[0].addr == g6.you + take::kPlayerGroup && gw[0].now == static_cast<uint32_t>(take::kSolids));
+        CHECK(gw[1].addr == g6.opp + take::kPlayerGroup && gw[1].now == static_cast<uint32_t>(take::kStripes));
+        CHECK(gw[2].addr == g6.game + take::kGameFlags && (gw[2].now & take::kGroupsOut) && (gw[2].was & ~take::kGroupsOut) == (gw[2].now & ~take::kGroupsOut));
+        for (int i = 0; i < ng; i++) g6.mem.apply(gw[i]);
+        CHECK(g6.view(v6) == nullptr && v6.group[0] == take::kSolids && v6.group[1] == take::kStripes && (v6.flags & take::kGroupsOut));
+        CHECK(take::planGiveGroups(v6, 1, take::kStripes, gw, 3) == 0);  // already given out
+        FakeGame g7;                                                      // the opponent shoots and pots stripes
+        take::View v7;
+        CHECK(g7.view(v7) == nullptr);
+        ng = take::planGiveGroups(v7, 1, take::kStripes, gw, 3);
+        CHECK(ng == 3 && gw[0].addr == g7.opp + take::kPlayerGroup && gw[0].now == static_cast<uint32_t>(take::kStripes) &&
+              gw[1].addr == g7.you + take::kPlayerGroup && gw[1].now == static_cast<uint32_t>(take::kSolids));
+        FakeGame g8;  // no opponent object (game+0x160 is 0), as at the solo table: only your group and bit 18
+        g8.mem.put<uint64_t>(g8.game + take::kGameOpponent, 0);
+        take::View v8;
+        CHECK(g8.view(v8) == nullptr && !v8.player[1]);
+        ng = take::planGiveGroups(v8, 0, take::kStripes, gw, 3);
+        CHECK(ng == 2 && gw[0].addr == g8.you + take::kPlayerGroup && gw[0].now == static_cast<uint32_t>(take::kStripes));
+        for (int i = 0; i < ng; i++) g8.mem.apply(gw[i]);
+        CHECK(g8.view(v8) == nullptr && v8.group[0] == take::kStripes && (v8.flags & take::kGroupsOut));
+        CHECK(take::planGiveGroups(v8, 0, take::kSolids, gw, 3) == 0);
+        CHECK(take::planGiveGroups(v8, 2, take::kSolids, gw, 3) == 0);   // no such side
+        CHECK(take::planGiveGroups(v8, 0, take::kOpen, gw, 3) == 0);     // "open" is not a group to give out
     }
 
     // ---- 1.8.0: the opponent's skill (src\skill.hpp) -------------------------------------------------------------

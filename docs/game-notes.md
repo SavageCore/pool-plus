@@ -658,6 +658,22 @@ open-table pot handling.
   are still open; it drops once groups are given out or a hit finds no leak bits. Every 8-ball hit now logs
   flags (bits 29/18/7/8) and both player groups, so a further failure shows exactly which bits the script
   presents at each hit.
+- **Third retest: the table itself never assigns (1.7.5).** A fresh session's *first* 8-ball game (no 9-ball
+  played, no restore pending, the plugin writing nothing in 8-ball games) read hit 1 flags `0x00048800`
+  (bit 18 set from setup, as in the 9-ball games), `opponent none yet` at every hit, flags `0x20048A00`
+  from hit 2 on (bit 18 still set, bits 7/8 clear even after a stripe was potted on shot 4), groups open
+  all game. So bit 18 set at setup is this build's *solo* opening state (no opponent object exists at this
+  table): 102CC5 never sets bits 7/8 and 15078B never assigns, with no leak involved. The leaked-bit
+  restore above still matters for two-player games (setup flags `0x28828800`, assignment by the script),
+  but at a table with no opponent object the plugin now gives out the groups itself when a shot pots balls
+  of exactly one kind while both groups are still open (`planGiveGroups`/`eightGiveGroups`, at the shot's
+  end, checking first that the script has not assigned): the shooter's group, the opposite for the other
+  player if that object exists, bit 18 set. The prompt then shows Spots/Stripes as intended.
+- **Menu, third retest.** With only the delayed settling set, a fast A press landed inside the 5-tick
+  quiet window after opening: the list still showed the leftover row (9-Ball) while `g_menuRow` was
+  8-Ball, and 8-ball started. `menuTick` now ignores A while a settling set is pending (logged once per
+  opening), so the pick can only happen once the shown row is the plugin's row; the immediate post-open
+  set is back as well (it may land at once, the delayed set remains authoritative).
 
 ### The list menu's highlight (2026-12-29)
 

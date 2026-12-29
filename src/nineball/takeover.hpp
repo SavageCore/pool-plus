@@ -388,6 +388,30 @@ inline bool isFlagsRestoreWrite(const Write& w) {
     return w.width == 4 && (w.was & kMask) && !(w.now & kMask) && (w.was & ~w.now & ~kMask) == 0 && (w.now & ~w.was) == 0;
 }
 
+// 1.7.5: at the 1.0.2.1 solo table there is no opponent object (game+0x160 is 0, the first 8-ball game of a session
+// reads flags 0x00048800 with bit 18 set from the start) and the script never gives out groups there -- pots do
+// not even set bits 7/8 while bit 18 stands, and the player groups stay open all game. When a shot pots balls of
+// exactly one kind while both groups are still open, the plugin gives out the groups itself, as 15078B would in
+// a two-player game: the shooter's group, the other player's the opposite (if that object exists), bit 18 set.
+inline int planGiveGroups(const View& v, int shooterSide, int32_t shooterGroup, Write* out, int room) {
+    if ((shooterSide != 0 && shooterSide != 1) || (shooterGroup != kSolids && shooterGroup != kStripes)) return 0;
+    if (!v.player[shooterSide] || v.group[shooterSide] != kOpen) return 0;
+    const int other = 1 - shooterSide;
+    const int32_t otherGroup = shooterGroup == kSolids ? kStripes : kSolids;
+    if (v.player[other] && v.group[other] != kOpen) return 0;  // already decided some other way
+    auto what = [](int32_t g) { return g == kSolids ? "group -> solids (groups given out)" : "group -> stripes (groups given out)"; };
+    int n = 0;
+    auto add = [&](uint64_t a, uint32_t was, uint32_t now, const char* w) {
+        if (was != now && n < room) out[n++] = Write{a, 4, was, now, w};
+    };
+    add(v.player[shooterSide] + kPlayerGroup, static_cast<uint32_t>(v.group[shooterSide]), static_cast<uint32_t>(shooterGroup), what(shooterGroup));
+    if (v.player[other])
+        add(v.player[other] + kPlayerGroup, static_cast<uint32_t>(v.group[other]), static_cast<uint32_t>(otherGroup), what(otherGroup));
+    if (!(v.flags & kGroupsOut))
+        add(v.game + kGameFlags, v.flags, v.flags | kGroupsOut, "game flags: bit 18 (groups given out)");
+    return n;
+}
+
 // The 9 put back on the table by the plugin: its state "on the table" again (the script set it down or off the
 // table), so the script sees it when it places the cue ball, rests the balls and pots it again. false: nothing.
 inline bool planRespot(const View& v, int slot, Write& out) {
