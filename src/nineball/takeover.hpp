@@ -78,7 +78,8 @@ inline constexpr int32_t kKind8Ball = static_cast<int32_t>(0x931B0408u), kKindPo
 // The pool script's three kinds: 8-ball and two other pool modes (the 1.0.2.1 Tequila sessions of 2026-12-29 showed
 // 0x931B0408 in one and 0x5C3F6CAF in the next, on the same table; the program 0x9EDAAB12 and its rule cells are shared).
 inline bool isPoolKind(int32_t k) { return k == kKind8Ball || k == kKindPool2 || k == kKindPool3; }
-inline constexpr uint32_t kFoul = 1u << 5, kLegalPot = 1u << 6, kBreakDone = 1u << 9, kGroupsOut = 1u << 18, kInMotion = 1u << 27;
+inline constexpr uint32_t kFoul = 1u << 5, kLegalPot = 1u << 6, kSolidDown = 1u << 7, kStripeDown = 1u << 8, kBreakDone = 1u << 9,
+                        kGroupsOut = 1u << 18, kInMotion = 1u << 27;
 inline constexpr uint32_t kPoolProgram = 0x9EDAAB12;
 
 inline const char* groupName(int32_t g) {
@@ -352,6 +353,56 @@ inline bool planRestore8(const View& v, uint64_t wroteAt, Write& out) {
     out = Write{wroteAt, 4, static_cast<uint32_t>(kSolids), static_cast<uint32_t>(kOnThe8), "ball 8 group solids -> on the 8 (8-ball again)"};
     return true;
 }
+// The ball 8 state write leaks the same way if a 9-ball game ends by standing down mid-game: the script then
+// plays 8-ball with the 8's entry state "down", its pocket callback ignores the ball (not "on the table"), and
+// potting the 8 physically never ends the game (2026-12-29 pool-004 log). Put "on the table" back in 8-ball
+// games (between games the script resets the states itself, so this only matters mid-game).
+inline bool isBall8StateWrite(const Write& w) {
+    return w.width == 4 && w.was == static_cast<uint32_t>(kOnTable) && w.now == static_cast<uint32_t>(kDown);
+}
+inline bool isBall8StateRestoreWrite(const Write& w) {
+    return w.width == 4 && w.was == static_cast<uint32_t>(kDown) && w.now == static_cast<uint32_t>(kOnTable);
+}
+inline bool planRestoreState8(const View& v, uint64_t wroteAt, Write& out) {
+    if (!wroteAt || v.entry(8) + kEntryState != wroteAt || v.ball[8].state != kDown) return false;
+    out = Write{wroteAt, 4, static_cast<uint32_t>(kDown), static_cast<uint32_t>(kOnTable), "ball 8 state down -> on the table (8-ball again)"};
+    return true;
+}
+
+// 1.7.2: the "groups given out: never" bit (bit 18) the takeover sets during a 9-ball game leaks into the next
+// 8-ball game too (vise.log 2026-12-29: after a 9-ball game the next 8-ball game's first hit read flags
+// 0x20048800, bit 18 still set, so 15078B never gave out groups and the game stayed on "open table" all game).
+// Clear it once at the first hit of the 8-ball game, before the balls move.
+inline bool isGroupsOutWrite(const Write& w) {
+    return w.width == 4 && (w.now & kGroupsOut) && !(w.was & kGroupsOut) && (w.now & ~kGroupsOut) == w.was;
+}
+// 1.7.3 (retest of 1.7.2): bit 18 may already be set when a 9-ball game's first hit is read, before the takeover
+// writes anything (hit 1 read flags 0x00048800 and planBase made no flags write, so nothing armed the restore and
+// the next 8-ball game stayed on "open table"). The pending restore is therefore armed whenever bit 18 is seen in
+// a 9-ball game, not only on the takeover's own transition write.
+inline bool groupsOutSeen(const View& v) { return (v.flags & kGroupsOut) != 0; }
+// Both players still open (or no opponent object): groups have not been given out yet, so a set bit 18 can only be
+// the leak. Once groups are assigned the script sets bit 18 itself (15078B) and it must be left alone.
+inline bool groupsStillOpen(const View& v) { return v.group[0] == kOpen && (!v.player[1] || v.group[1] == kOpen); }
+// 1.7.4 (retest of 1.7.3): clearing bit 18 at the break hit fired (log: 0x20048800 -> 0x20008800, done) yet groups
+// still were not given out after later pots (break potted a solid and a stripe; a solid potted on shot 2 and on
+// shot 4 left the table open, and the prompt reads the live player group, so the script truly never assigned).
+// The break-pot bits 7/8 and a bit 18 the break ruling may set ("both: neither") leak the same way, so while the
+// restore is pending and groups are still open, hits clear the whole mask. At a hit (before any ball moves) bits
+// 7/8 should be clear in a stock game -- the previous ruling consumed them -- so a set bit here is stale.
+inline uint32_t openTableLeakMask(const View& v) { return v.flags & (kGroupsOut | kSolidDown | kStripeDown); }
+inline bool planRestoreFlags(const View& v, bool pending, Write& out) {
+    const uint32_t leak = openTableLeakMask(v);
+    if (!pending || !leak || !groupsStillOpen(v)) return false;
+    out = Write{v.game + kGameFlags, 4, v.flags, v.flags & ~leak,
+                "game flags: clear bit 18 and the open-table pot bits 7/8 (8-ball again: groups are given out)"};
+    return true;
+}
+inline bool isFlagsRestoreWrite(const Write& w) {
+    constexpr uint32_t kMask = kGroupsOut | kSolidDown | kStripeDown;
+    return w.width == 4 && (w.was & kMask) && !(w.now & kMask) && (w.was & ~w.now & ~kMask) == 0 && (w.now & ~w.was) == 0;
+}
+
 
 // The 9 put back on the table by the plugin: its state "on the table" again (the script set it down or off the
 // table), so the script sees it when it places the cue ball, rests the balls and pots it again. false: nothing.
