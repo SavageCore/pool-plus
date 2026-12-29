@@ -646,6 +646,18 @@ open-table pot handling.
   it was already there. `planRestoreFlags` also requires both players still open (`groupsStillOpen`): once
   the script itself has given out groups it sets bit 18 (15078B) and that write stands. Regression checks
   cover the `0x00048800` sighting -> `0x20048800` -> `0x20008800` path and the groups-given-out case.
+- **Second retest (same day): clearing at the break hit fired but was still not enough.** The menu picks
+  were right and the log shows the bit 18 clear written at the 8-ball game's first hit
+  (`0x20048800 -> 0x20008800: done`), yet the table stayed open: the break potted a solid and a stripe
+  (the game's own "open table" toast, correctly), a solid potted on shot 2 and another on shot 4 changed
+  nothing, and the prompt reads the live player group, so the script truly never assigned. Clearing bit 18
+  *before* the break lets the break pots set bits 7/8 (both, here) and lets the break ruling poison later
+  shots ("both: neither", and a bit 18 set again). The restore now (1.7.4) leaves the break hit itself
+  alone (`g_rules8Live` arms after the first 8-ball hit is drained), stays pending through the whole
+  open-table phase, and at later hits clears bit 18 *and* bits 7/8 (`openTableLeakMask`) while both groups
+  are still open; it drops once groups are given out or a hit finds no leak bits. Every 8-ball hit now logs
+  flags (bits 29/18/7/8) and both player groups, so a further failure shows exactly which bits the script
+  presents at each hit.
 
 ### The list menu's highlight (2026-12-29)
 

@@ -363,6 +363,7 @@ bool g_rulesOn;                 // the ini: [rules] rules = 1
 volatile LONG g_rulesNine;      // the tick: this is a 9-ball game the takeover may act in
 volatile uint64_t g_rules8Group; // 1.7.1: the ball 8 group cell this session set "solids" (0 none, or put back)
 volatile LONG g_rules8Flags;     // 1.7.2/1.7.3: bit 18 was seen in a 9-ball game (set by the takeover, or already set at its first hit); clear it at the next 8-ball hit while groups are still open
+volatile LONG g_rules8Live;      // 1.7.4: the tick has drained the first (break) hit of the current 8-ball game; the flags restore runs only from the next hit on, so the break itself keeps the script's stock handling
 uint64_t g_rulesCodeOk;         // the code start whose signatures matched (0 none yet)
 uint64_t g_rulesCodeBad;        // ... or did not
 int g_rulesBadSig = -1;
@@ -430,7 +431,7 @@ void rulesAtHit(const RunInfo& ri, bool nine) {
     r.ok = r.why == nullptr;
     if (r.ok && !nine) {
         if (nb::take::planRestore8(v, g_rules8Group, r.writes[r.nWrites])) r.nWrites++;
-        if (nb::take::planRestoreFlags(v, g_rules8Flags != 0, r.writes[r.nWrites])) r.nWrites++;
+        if (nb::take::planRestoreFlags(v, g_rules8Flags != 0 && g_rules8Live != 0, r.writes[r.nWrites])) r.nWrites++;
         for (int i = 0; i < r.nWrites; i++)
             r.done[i] = rulesPut(r.writes[i].addr, r.writes[i].width, r.writes[i].was, r.writes[i].now, &r.found[i]);
     } else if (r.ok) {
@@ -1192,6 +1193,7 @@ void gameFound() {
 }
 
 void gameLeft() {
+    g_rules8Live = 0;  // 1.7.4: the next 8-ball game's break hit is not restored either
     if (g_resOn) {
         drainEvents();
         watchEvent("game_end", "the plugin saw the game end");

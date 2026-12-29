@@ -1503,6 +1503,16 @@ int main() {
         CHECK(flagsBack.was == 0x20048800u && flagsBack.now == 0x20008800u);
         g3.mem.apply(flagsBack);
         CHECK(g3.view(v3) == nullptr && v3.flags == 0x20008800u);
+        // 1.7.4, the second retest: clearing bit 18 at the break hit fired, yet groups still never came out --
+        // the break had potted a solid and a stripe, leaving bits 7/8 (and a bit 18 set by the "both: neither"
+        // ruling) stale for every later shot. While pending and still open, the whole mask is cleared.
+        FakeGame g5;
+        g5.mem.put<uint32_t>(g5.game + take::kGameFlags, 0x20048980u);  // bits 7, 8, 11, 15, 18, 29
+        take::View v5;
+        CHECK(g5.view(v5) == nullptr && take::openTableLeakMask(v5) == 0x00040180u);
+        CHECK(take::planRestoreFlags(v5, true, flagsBack));
+        CHECK(flagsBack.was == 0x20048980u && flagsBack.now == 0x20008800u && take::isFlagsRestoreWrite(flagsBack));
+        CHECK(!take::planRestoreFlags(v5, false, flagsBack));  // not pending: another game's flags are not touched
         // but once groups have been given out, a set bit 18 is the script's own (15078B) and is left alone,
         // pending or not
         FakeGame g4;

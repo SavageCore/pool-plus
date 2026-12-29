@@ -92,11 +92,13 @@ ball's path stopping at the blocker, and the cut angle.
   clears game over first. A 9 that drops after the script ruled is spotted, the turn as the script gave it.
 - **The 8's group** ("solids" in 9-ball) is put back to "on the 8" when the game is left and at the hits of
   an 8-ball game (it leaked into the next game). **The groups-out bit** (flags bit 18, "groups given out:
-  never") is cleared at the first hit of the next 8-ball game, while the groups are still open: it leaked
-  too, and the script stayed on "open table" for the whole 8-ball game after a 9-ball game. The restore is
-  armed whenever bit 18 is seen in a 9-ball game, not only when the takeover writes it: in the 1.7.2 retest
-  hit 1 of the 9-ball game already had bit 18 set (`0x00048800`), no takeover write armed the restore, and
-  the next 8-ball game was stuck again. `rules: bih:` no longer logs the struck cue ball.
+  never") is cleared at the hits of the next 8-ball game after its break, while the groups are still open:
+  it leaked too, and the script stayed on "open table" for the whole 8-ball game after a 9-ball game. The
+  restore is armed whenever bit 18 is seen in a 9-ball game, not only when the takeover writes it: in the
+  1.7.2 retest hit 1 of the 9-ball game already had bit 18 set (`0x00048800`), no takeover write armed the
+  restore, and the next 8-ball game was stuck again. Clearing it at the break hit alone was still not
+  enough (the break pots left bits 7/8 stale), so the break hit is left to the script and later hits clear
+  bit 18 and bits 7/8 while the table is open. `rules: bih:` no longer logs the struck cue ball.
 - `menu_seconds` defaults to 10.
 
 Built and tested offline (624 checks); not seen in the game yet.

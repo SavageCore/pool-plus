@@ -78,7 +78,8 @@ inline constexpr int32_t kKind8Ball = static_cast<int32_t>(0x931B0408u), kKindPo
 // The pool script's three kinds: 8-ball and two other pool modes (the 1.0.2.1 Tequila sessions of 2026-12-29 showed
 // 0x931B0408 in one and 0x5C3F6CAF in the next, on the same table; the program 0x9EDAAB12 and its rule cells are shared).
 inline bool isPoolKind(int32_t k) { return k == kKind8Ball || k == kKindPool2 || k == kKindPool3; }
-inline constexpr uint32_t kFoul = 1u << 5, kLegalPot = 1u << 6, kBreakDone = 1u << 9, kGroupsOut = 1u << 18, kInMotion = 1u << 27;
+inline constexpr uint32_t kFoul = 1u << 5, kLegalPot = 1u << 6, kSolidDown = 1u << 7, kStripeDown = 1u << 8, kBreakDone = 1u << 9,
+                        kGroupsOut = 1u << 18, kInMotion = 1u << 27;
 inline constexpr uint32_t kPoolProgram = 0x9EDAAB12;
 
 inline const char* groupName(int32_t g) {
@@ -368,13 +369,23 @@ inline bool groupsOutSeen(const View& v) { return (v.flags & kGroupsOut) != 0; }
 // Both players still open (or no opponent object): groups have not been given out yet, so a set bit 18 can only be
 // the leak. Once groups are assigned the script sets bit 18 itself (15078B) and it must be left alone.
 inline bool groupsStillOpen(const View& v) { return v.group[0] == kOpen && (!v.player[1] || v.group[1] == kOpen); }
+// 1.7.4 (retest of 1.7.3): clearing bit 18 at the break hit fired (log: 0x20048800 -> 0x20008800, done) yet groups
+// still were not given out after later pots (break potted a solid and a stripe; a solid potted on shot 2 and on
+// shot 4 left the table open, and the prompt reads the live player group, so the script truly never assigned).
+// The break-pot bits 7/8 and a bit 18 the break ruling may set ("both: neither") leak the same way, so while the
+// restore is pending and groups are still open, hits clear the whole mask. At a hit (before any ball moves) bits
+// 7/8 should be clear in a stock game -- the previous ruling consumed them -- so a set bit here is stale.
+inline uint32_t openTableLeakMask(const View& v) { return v.flags & (kGroupsOut | kSolidDown | kStripeDown); }
 inline bool planRestoreFlags(const View& v, bool pending, Write& out) {
-    if (!pending || !groupsOutSeen(v) || !groupsStillOpen(v)) return false;
-    out = Write{v.game + kGameFlags, 4, v.flags, v.flags & ~kGroupsOut, "game flags: clear bit 18 (8-ball again: groups are given out)"};
+    const uint32_t leak = openTableLeakMask(v);
+    if (!pending || !leak || !groupsStillOpen(v)) return false;
+    out = Write{v.game + kGameFlags, 4, v.flags, v.flags & ~leak,
+                "game flags: clear bit 18 and the open-table pot bits 7/8 (8-ball again: groups are given out)"};
     return true;
 }
 inline bool isFlagsRestoreWrite(const Write& w) {
-    return w.width == 4 && (w.was & kGroupsOut) && !(w.now & kGroupsOut) && (w.was & ~kGroupsOut) == w.now;
+    constexpr uint32_t kMask = kGroupsOut | kSolidDown | kStripeDown;
+    return w.width == 4 && (w.was & kMask) && !(w.now & kMask) && (w.was & ~w.now & ~kMask) == 0 && (w.now & ~w.was) == 0;
 }
 
 // The 9 put back on the table by the plugin: its state "on the table" again (the script set it down or off the

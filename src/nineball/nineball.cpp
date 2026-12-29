@@ -1936,6 +1936,7 @@ bool rulesActive() { return g_rulesWanted && g_rl.seen && !g_rl.off; }
 void rulesReset() {
     g_rl = RulesState{};
     trap::g_rulesNine = 0;
+    trap::g_rules8Live = 0;  // 1.7.4: a new game starts at its break hit again (no flags restore there)
 }
 
 void rulesStandDown(const char* why, const char* detail) {
@@ -2039,39 +2040,44 @@ void rulesDrainHits() {
                     logf("rules: 8-ball game: at the hit: the checks did not hold (%s%s%s): the ball 8 group is not looked at", r.why ? r.why : "?",
                          r.detail[0] ? ": " : "", r.detail);
                     rulesScanLayout(r.game, r.self);
+                    trap::g_rules8Live = 1;  // the break hit happened, even though it could not be read
                 }
                 g_rl.eightLogged = true;
                 continue;
             }
             const nb::take::View& v = r.v;
-            if (r.ok) {
-                g_eightSelf = r.self;
-                g_eightGame = r.game;
-            }
-            if (!g_rl.eightLogged || r.nWrites) {
-                const char* flagsState = !nb::take::groupsOutSeen(v)
-                                             ? (trap::g_rules8Flags ? "none (or cleared)" : "none (or never set)")
-                                             : trap::g_rules8Flags && nb::take::groupsStillOpen(v)
-                                                   ? "still to be cleared"
-                                                   : "set, left alone (groups given out, or not seen in a 9-ball game this session)";
-                logf("rules: 8-ball game: at the hit: flags 0x%08X (bit 29 %d, bit 18 %d), game over %u, winner %d; the ball 8 group %s; this session's "
-                     "ball 8 write %s, groups-out bit %s",
-                     v.flags, (v.flags >> 29) & 1, (v.flags & nb::take::kGroupsOut) != 0, v.over, v.winner, nb::take::groupName(v.ball[8].group),
-                     trap::g_rules8Group ? "still to be put back" : "none (or put back)", flagsState);
-                rulesLogBalls("at the hit of an 8-ball game", v);
+            g_eightSelf = r.self;
+            g_eightGame = r.game;
+            const bool firstEight = !g_rl.eightLogged;
+            const uint32_t leak = nb::take::openTableLeakMask(v);
+            {
+                const char* flagsState = !leak ? (trap::g_rules8Flags ? "none (or cleared)" : "none (or never set)")
+                                       : trap::g_rules8Flags && nb::take::groupsStillOpen(v)
+                                             ? (firstEight ? "set (the restore starts after the break)" : "still to be cleared")
+                                             : "set, left alone (groups given out, or not seen in a 9-ball game this session)";
+                logf("rules: 8-ball game: at the hit: flags 0x%08X (bit 29 %d, bit 18 %d, bit 7 %d, bit 8 %d), game over %u, winner %d; the ball 8 "
+                     "group %s; groups yours %s, opponent %s; this session's ball 8 write %s, groups-out bit %s",
+                     v.flags, (v.flags >> 29) & 1, (v.flags & nb::take::kGroupsOut) != 0, (v.flags & nb::take::kSolidDown) != 0,
+                     (v.flags & nb::take::kStripeDown) != 0, v.over, v.winner, nb::take::groupName(v.ball[8].group), nb::take::groupName(v.group[0]),
+                     v.player[1] ? nb::take::groupName(v.group[1]) : "none yet", trap::g_rules8Group ? "still to be put back" : "none (or put back)",
+                     flagsState);
+                if (firstEight || r.nWrites) rulesLogBalls("at the hit of an 8-ball game", v);
             }
             g_rl.eightLogged = true;
+            if (firstEight) trap::g_rules8Live = 1;  // 1.7.4: later hits of this game may restore the flags
+            bool flagsPlanned = false;
             for (int k = 0; k < r.nWrites; k++) {
                 const nb::take::Write& w = r.writes[k];
                 logf("rules: 8-ball game: at the hit: write %s: [0x%llX] %08X -> %08X: %s (the cell held %08X)", w.what,
                      static_cast<unsigned long long>(w.addr), w.was, w.now, r.done[k] ? "done" : "NOT done", r.found[k]);
                 if (nb::take::isFlagsRestoreWrite(w)) {
-                    if (r.done[k] || !(r.found[k] & nb::take::kGroupsOut)) trap::g_rules8Flags = 0;
+                    flagsPlanned = true;  // 1.7.4: the pending restore stays armed while groups are open (the break ruling may set the bits again)
                 } else if (nb::take::isGroup8Write(w)) {
                     if (r.done[k] || r.found[k] == static_cast<uint32_t>(nb::take::kOnThe8)) trap::g_rules8Group = 0;
                 }
             }
-            if (trap::g_rules8Flags && !(v.flags & nb::take::kGroupsOut)) trap::g_rules8Flags = 0;  // nothing leaked into this game
+            if (trap::g_rules8Flags && !nb::take::groupsStillOpen(v)) trap::g_rules8Flags = 0;  // groups given out: the script's bit 18 stands now
+            else if (trap::g_rules8Flags && !firstEight && !flagsPlanned) trap::g_rules8Flags = 0;  // no leak bits at this hit: nothing left to clear
             continue;
         }
         g_rl.hits++;
