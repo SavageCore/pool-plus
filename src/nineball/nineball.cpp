@@ -1278,7 +1278,7 @@ constexpr uint32_t kMenuAccept = vise::game::joaat32("INPUT_GAME_MENU_ACCEPT"), 
 const char* const kMenuWords[2] = {"8-Ball", "9-Ball"};
 
 bool g_menuOpen, g_menuFailed, g_labelsLent;
-int g_menuRow, g_menuSync;
+int g_menuRow;
 ULONGLONG g_menuUntil;
 uint64_t g_setLabel, g_clearLabel;
 int g_labelNatives;  // 0 not looked up, 1 there, 2 not there
@@ -1373,7 +1373,10 @@ bool menuOpen(ULONGLONG now) {
     // A button already down when the list opens is not a press on the list.
     const uint32_t ctl[4] = {kMenuUp, kMenuDown, kMenuAccept, kMenuCancel};
     for (int i = 0; i < 4; ++i) g_menuHeld[i] = padState(N::PAD::IS_CONTROL_PRESSED, ctl[i]);
-    g_menuSync = 5;  // a highlight set just before opening is sometimes ignored: set it again soon
+    // A highlight set just before opening is sometimes ignored (the list opens on whatever row it had
+    // before, in 1.0.2.1 the second one): set it again now that the list is open. menuTick keeps it on
+    // g_menuRow every tick, so the row shown is always the row A picks.
+    (void)g_inv.invoke_void(N::HUD::_SET_ENTITY_LIST_MENU_HIGHLIGHT, static_cast<int32_t>(g_menuRow));
     g_menuUntil = now + g_menuMs;
     logf("menu: shown (8-Ball, 9-Ball), closes by itself after %d s", g_menuMs / 1000);
     return true;
@@ -1387,8 +1390,9 @@ bool menuOpen(ULONGLONG now) {
 bool menuPressed(int which, uint32_t control, bool pad = false) {
     bool held = padState(N::PAD::IS_CONTROL_PRESSED, control) || pad;
     bool just = padState(N::PAD::IS_CONTROL_JUST_PRESSED, control);
-    bool edge = (held || just) && !g_menuHeld[which];
-    g_menuHeld[which] = held;
+    bool down = held || just;
+    bool edge = down && !g_menuHeld[which];
+    g_menuHeld[which] = down;  // a press seen once as "just pressed" and next tick as held is still one press
     return edge;
 }
 
@@ -1399,9 +1403,8 @@ int menuTick(ULONGLONG now) {
     bool up = menuPressed(0, kMenuUp, pad.up), down = menuPressed(1, kMenuDown, pad.down);
     if (up != down) {
         g_menuRow ^= 1;  // two rows, and the game wraps at both ends
-        g_menuSync = 15;
         g_menuUntil = now + g_menuMs;
-        logf("menu: %s highlighted (%s)", kMenuWords[g_menuRow], up ? "up" : "down");
+        logf("menu: %s highlighted (row %d, %s)", kMenuWords[g_menuRow], g_menuRow + 1, up ? "up" : "down");
     }
     if (menuPressed(2, kMenuAccept)) {
         int game = g_menuRow == 1 ? 9 : 8;
@@ -1416,7 +1419,9 @@ int menuTick(ULONGLONG now) {
         menuClose("not answered in time");
         return 8;
     }
-    if (g_menuSync > 0 && --g_menuSync == 0) (void)g_inv.invoke_void(N::HUD::_SET_ENTITY_LIST_MENU_HIGHLIGHT, static_cast<int32_t>(g_menuRow));
+    // The game moves the list's highlight by itself on a d-pad press (and wraps), and the list can open
+    // on the wrong row; setting it to g_menuRow every tick keeps what is shown equal to what A picks.
+    (void)g_inv.invoke_void(N::HUD::_SET_ENTITY_LIST_MENU_HIGHLIGHT, static_cast<int32_t>(g_menuRow));
     return 0;
 }
 

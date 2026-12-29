@@ -188,8 +188,10 @@ With `rules = 0`, turns, groups and the end of the game are the game's 8-ball on
 
 - **The choice.** A game of pool starts as 8-ball. Before the break you can pick 9-ball from the
   game's own small list menu (the one a fridge or a shop counter opens), which appears with
-  *8-Ball* and *9-Ball* and closes by itself after a few seconds, as 8-ball. Once the break is
-  hit, the choice is over.
+  *8-Ball* and *9-Ball* and closes by itself after a few seconds, as 8-ball. The plugin keeps
+  the list's highlight on its own row every tick (the game can open the list on the row left over
+  from an earlier visit, and moves the highlight itself on a d-pad press), so the row shown is
+  always the row A picks. Once the break is hit, the choice is over.
 - **The rack.** For 9-ball the balls 1 to 9 are put in a diamond: the 1 in front on the foot spot,
   the 9 in the middle, the others in a random order. The balls 10 to 15 are taken off the table.
   Picking 8-ball again before the break puts the game's own rack back.
