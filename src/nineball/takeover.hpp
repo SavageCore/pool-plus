@@ -16,7 +16,8 @@
 //     +0x160/+0x168/+0x170 ptr  the opponent (0 until the opponent exists), the shooter, you
 //     +0x1E4 u32  the timer of 19C518 while it waits (messages, the AI) before it rules the shot (0 when not waiting)
 //     +0x200 u32  the 30 s timer 1787F5 registers when it has ruled the shot (a new id at every ruling)
-//     +0x220 ptr  the table settings: +0x38 the ball array (16 entries), +0x7C the game kind (0x931B0408 8-ball)
+//     +0x220 ptr  the table settings: +0x38 the ball array (16 entries), +0x7C the game kind (0x931B0408 8-ball,
+//                 0x5C3F6CAF and 0x90AE36D7 the script's other two pool kinds: all three share the same cells and code)
 //   the ball array: +0x08 u32 count, +0x10 u32 entry size, entries from +0x28; an entry: +0x10 group, +0x14 state
 //     (0xF1434A31 on the table, 0x31474B47 down, 0xC12C2C84 off the table: the script's own mark for a ball it
 //     found outside the table's area when the balls stopped)
@@ -72,7 +73,11 @@ inline constexpr uint64_t kArrCount = 0x08, kArrSize = 0x10, kArrData = 0x28, kE
 inline constexpr int32_t kOpen = 0x69744F73, kSolids = static_cast<int32_t>(0x9EF7DC81u), kStripes = 0x72E737B3,
                          kOnThe8 = 0x2A13D29A, kCueGroup = 0x5D613117;
 inline constexpr int32_t kOnTable = static_cast<int32_t>(0xF1434A31u), kDown = 0x31474B47, kSettled = static_cast<int32_t>(0xC12C2C84u);
-inline constexpr int32_t kKind8Ball = static_cast<int32_t>(0x931B0408u);
+inline constexpr int32_t kKind8Ball = static_cast<int32_t>(0x931B0408u), kKindPool2 = static_cast<int32_t>(0x5C3F6CAFu),
+                         kKindPool3 = static_cast<int32_t>(0x90AE36D7u);
+// The pool script's three kinds: 8-ball and two other pool modes (the 1.0.2.1 Tequila sessions of 2026-12-29 showed
+// 0x931B0408 in one and 0x5C3F6CAF in the next, on the same table; the program 0x9EDAAB12 and its rule cells are shared).
+inline bool isPoolKind(int32_t k) { return k == kKind8Ball || k == kKindPool2 || k == kKindPool3; }
 inline constexpr uint32_t kFoul = 1u << 5, kLegalPot = 1u << 6, kBreakDone = 1u << 9, kGroupsOut = 1u << 18, kInMotion = 1u << 27;
 inline constexpr uint32_t kPoolProgram = 0x9EDAAB12;
 
@@ -273,9 +278,9 @@ const char* readView(Rd&& rd, uint64_t self, View& v, char* why, size_t whyLen) 
     if (v.over > 1) return "the game-over cell is not 0 or 1";
     if (!rd(v.game + kGameWaitTimer, &v.waitTimer, 4) || !rd(v.game + kGameTurnTimer, &v.turnTimer, 4)) return "the game's timer cells cannot be read";
     if (!q(v.game + kGameSettings, v.settings) || !v.settings || !d(v.settings + kSettingsKind, v.kind)) return "the table settings cannot be read";
-    if (v.kind != kKind8Ball) {
+    if (!isPoolKind(v.kind)) {
         snprintf(why, whyLen, "kind 0x%08X", static_cast<unsigned>(v.kind));
-        return "the game is not the script's 8-ball kind";
+        return "the game is not one of the script's three pool kinds";
     }
     if (!q(v.settings + kSettingsBalls, v.balls) || !v.balls || !rd(v.balls + kArrCount, &v.count, 4) || !rd(v.balls + kArrSize, &v.size, 4))
         return "the ball array cannot be read";

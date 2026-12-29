@@ -726,6 +726,35 @@ int main() {
         take::View v2;
         CHECK(g2.view(v2) == nullptr && take::planBase(v2, w, 3) == 3);
     }
+    {   // 1.0.2.1 Tequila session of 2026-12-29: the table settings hold the script's other pool kind (0x5C3F6CAF), not
+        // 8-ball's 0x931B0408; the same program, rule cells and writes apply (the win then ends the game as usual)
+        for (int32_t k : {take::kKindPool2, take::kKindPool3}) {
+            FakeGame g;
+            g.mem.put<int32_t>(g.settings + take::kSettingsKind, k);
+            g.mem.put<uint64_t>(g.game + take::kGameOpponent, 0);
+            take::View v;
+            CHECK(g.view(v) == nullptr);
+            CHECK(v.kind == k && v.player[1] == 0 && v.shooterSide() == 0);
+            take::Write w[take::kMaxBaseWrites];
+            int n = take::planBase(v, w, take::kMaxBaseWrites);
+            CHECK(n == 9);
+            for (int i = 0; i < n; i++) g.mem.apply(w[i]);
+            CHECK(g.view(v) == nullptr);
+            CHECK((v.flags & take::kGroupsOut) && v.ball[8].state == take::kDown && v.ball[8].group == take::kSolids);
+            for (int i = 10; i < kBalls; i++) CHECK(v.ball[i].state == take::kSettled);
+            CHECK(g.view(v) == nullptr && take::planBase(v, w, take::kMaxBaseWrites) == 0);
+            // the end write does not depend on the kind
+            Ruling r;
+            r.valid = true;
+            r.win = true;
+            CHECK(take::planEnd(r, false, 0, -1, 0, -1).write);
+        }
+        // an unknown kind is still refused
+        FakeGame g;
+        g.mem.put<int32_t>(g.settings + take::kSettingsKind, 0);
+        take::View v;
+        CHECK(g.view(v) != nullptr);
+    }
     {   // 1.0.2.1 sessions of 2026-12-29: the game object's opponent cell (+0x160) is 0 at the break (no opponent object yet)
         FakeGame g;
         g.mem.put<uint64_t>(g.game + take::kGameOpponent, 0);
@@ -776,7 +805,7 @@ int main() {
             void (*spoil)(FakeGame&);
         };
         const Case cases[] = {
-            {"kind", [](FakeGame& g) { g.mem.put<int32_t>(g.settings + take::kSettingsKind, static_cast<int32_t>(0x5C3F6CAF)); }},
+            {"kind", [](FakeGame& g) { g.mem.put<int32_t>(g.settings + take::kSettingsKind, static_cast<int32_t>(0x12345678)); }},
             {"back pointer", [](FakeGame& g) { g.mem.put<uint64_t>(g.opp + take::kPlayerGame, g.settings); }},
             {"type", [](FakeGame& g) { g.mem.put<uint64_t>(g.opp, 0x1234ull); }},
             {"group", [](FakeGame& g) { g.mem.put<int32_t>(g.you + take::kPlayerGroup, 7); }},

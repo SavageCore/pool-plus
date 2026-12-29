@@ -598,3 +598,21 @@ no second player object at all (the mission's 9-ball is played by the same playe
   between two shots still does.
 - `rulesScanLayout` diagnostics stay only on failures; `rules: hit` now logs "no opponent object yet
   (game+0x160 is 0)" and the `rules: shot N over` line logs "none yet" for the opponent group.
+
+### The table settings' kind (second session, 2026-12-29)
+
+The next Tequila session (one 9-ball rack, 12 shots, same table) again had `game+0x160 == 0` at every hit,
+but this time the checks stopped one line earlier: the settings' kind (`settings+0x7C`) was `0x5C3F6CAF`
+("the game is not the script's 8-ball kind"), not `0x931B0408` as in the earlier session. The pool
+program is still `0x9EDAAB12`, all 16 bytecode checks match and the rule cells read as before. The kind
+is one of the three pool kinds the program's constant pool holds (`0x931B0408`, `0x5C3F6CAF`,
+`0x90AE36D7`); which one the mission's table has can differ from session to session.
+
+- With the takeover stood down the plugin still ruled every shot, showed its toasts and re-parked 10-15
+  (11 times, "time 1" each: the per-shot `g_reparks` reset worked), and announced the win at shot 12 when
+  the 9 went down. But the game's script (not taken over) played on by its own rules, put balls 10-15 back
+  on the bed and never set game over, so the rack got stuck with the remaining balls and no end choice.
+- `readView` now accepts all three pool kinds (`take::isPoolKind`) and still refuses any other value.
+  Everything else in the view stays as strictly checked as before; `planEnd` writes game over and winner
+  as for 8-ball's kind, which lets the script's end path (`19AB16` -> `STAT_POOL_GAME_ENDED`) run and
+  the mission offer its retry/quit choice.
