@@ -1946,6 +1946,8 @@ RulesState g_rl;
 // keeps no view of its own: the objects of the last 8-ball hit are kept here.
 uint64_t g_eightSelf, g_eightGame;
 bool g_eightAssigned;  // 1.7.5: groups were given out in this 8-ball game (by the script or by eightGiveGroups)
+int32_t g_eightSide0Group;  // 1.7.6: the first shooter's group in a hot-seat game (0 = not given out yet)
+int g_eightTurnSide;        // 1.7.6: whose turn the proxy group cell currently shows: 0 the first shooter, 1 the other
 
 bool rulesActive() { return g_rulesWanted && g_rl.seen && !g_rl.off; }
 
@@ -1954,6 +1956,8 @@ void rulesReset() {
     trap::g_rulesNine = 0;
     trap::g_rules8Live = 0;  // 1.7.4: a new game starts at its break hit again (no flags restore there)
     g_eightAssigned = false;
+    g_eightSide0Group = 0;
+    g_eightTurnSide = 0;
 }
 
 void rulesStandDown(const char* why, const char* detail) {
@@ -2639,31 +2643,102 @@ void nineBallRuling(const nb::ShotFacts& f, const Snap& s) {
 // 1.7.5: in an 8-ball game, if this shot potted balls of exactly one kind while both groups are still open and
 // the script has not given out groups (at the solo table it never does: no opponent object, bit 18 set from the
 // start), give them out as 15078B would. Ball 8 itself decides nothing here: only slots 1-7 / 9-15 count.
-void eightGiveGroups(const nb::ShotFacts& f, const Snap& s) {
-    if (!g_rulesWanted || g_phase != kWatch8 || g_eightAssigned || !g_eightSelf) return;
+bool eightGiveGroups(const nb::ShotFacts& f, const Snap& s) {
+    if (!g_rulesWanted || g_phase != kWatch8 || g_eightAssigned || !g_eightSelf) return false;
     int solids = 0, stripes = 0;
     for (int i = 1; i < nb::kBalls; i++) {
         if (!nb::wentDown(i, tableState(g_before), tableState(s), f)) continue;
         if (i < 8) solids++;
         else if (i > 8) stripes++;
     }
-    if ((solids == 0) == (stripes == 0)) return;  // nothing down, or both kinds (15078B: neither)
+    if ((solids == 0) == (stripes == 0)) return false;  // nothing down, or both kinds (15078B: neither)
     nb::take::View v;
     char why[160];
-    if (nb::take::readView([](uint64_t a, void* out, size_t n) { return rd(static_cast<uintptr_t>(a), out, n); }, g_eightSelf, v, why, sizeof(why))) return;
+    if (nb::take::readView([](uint64_t a, void* out, size_t n) { return rd(static_cast<uintptr_t>(a), out, n); }, g_eightSelf, v, why, sizeof(why))) return false;
     if (!nb::take::groupsStillOpen(v)) {
         g_eightAssigned = true;  // the script gave them out itself
-        return;
+        if (!v.player[1] && (v.group[0] == nb::take::kSolids || v.group[0] == nb::take::kStripes)) {
+            g_eightSide0Group = v.group[0];
+            g_eightTurnSide = 0;
+        }
+        return false;
     }
     int side = g_byPlayer ? 0 : 1;
     if (side == 1 && !v.player[1]) side = 0;  // no opponent object: the shot was yours
+    const int32_t grp = solids > 0 ? nb::take::kSolids : nb::take::kStripes;
     nb::take::Write w[3];
-    int n = nb::take::planGiveGroups(v, side, solids > 0 ? nb::take::kSolids : nb::take::kStripes, w, 3);
-    if (!n) return;
+    int n = nb::take::planGiveGroups(v, side, grp, w, 3);
+    if (!n) return false;
     const char* when = v.player[1] ? "giving out the groups (the script has not yet)" : "giving out the groups (no opponent object at this table)";
     bool ok = false;
     for (int i = 0; i < n; i++) ok = rulesWrite(w[i], when) || ok;
-    if (ok) g_eightAssigned = true;
+    if (ok) {
+        g_eightAssigned = true;
+        g_eightSide0Group = side == 0 ? grp : (grp == nb::take::kSolids ? nb::take::kStripes : nb::take::kSolids);
+        g_eightTurnSide = side;
+        // The script's own assignment toast (1500A8 commentary) never comes at a table where it does not assign:
+        // say it here instead, once.
+        hint("8-BALL", grp == nb::take::kSolids ? "Spots assigned to you." : "Stripes assigned to you.", 4.0f);
+        return true;  // assigned on this shot
+    }
+    return false;
+}
+
+// 1.7.6: two players sharing one controller at a table with no opponent object. The script's shooter is always
+// your object, so its turn never passes and the player group cell is the only "whose group" there is: the plugin
+// flips that one cell at each shot's end (the prompt reads it live, and the script's own group foul checks then
+// apply to the player whose turn it is). A pot of your own balls (or any ball while open) keeps the turn; a miss
+// or a foul passes it. When a side's balls are all down its group becomes "on the 8", as 090330 does.
+void eightAdvanceTurn(const nb::ShotFacts& f, const Snap& s, bool assignedNow) {
+    if (!g_rulesWanted || g_phase != kWatch8 || !g_eightSelf || !g_eightSide0Group) return;
+    nb::take::View v;
+    char why[160];
+    if (nb::take::readView([](uint64_t a, void* out, size_t n) { return rd(static_cast<uintptr_t>(a), out, n); }, g_eightSelf, v, why, sizeof(why))) return;
+    if (v.player[1] || v.group[0] == nb::take::kOpen) return;  // an opponent object exists: the script runs the turns
+    const nb::TableState before = tableState(g_before), after = tableState(s);
+    if (nb::wentDown(8, before, after, f)) return;  // the 8 went down: the script decides the game now
+    auto grpOf = [](int slot) { return slot == 8 ? nb::take::kOnThe8 : slot < 8 ? nb::take::kSolids : nb::take::kStripes; };
+    const int32_t sideGroup[2] = {g_eightSide0Group, g_eightSide0Group == nb::take::kSolids ? nb::take::kStripes : nb::take::kSolids};
+    auto cleared = [&](int side) {
+        for (int i = 1; i < nb::kBalls; i++)
+            if (grpOf(i) == sideGroup[side] && after.on[i]) return false;
+        return true;
+    };
+    const int turn = g_eightTurnSide;
+    const int32_t cur = v.group[0];
+    const bool cueDown = nb::wentDown(0, before, after, f);
+    if (assignedNow) {  // this shot just gave out the groups: the shooter keeps the turn unless he scratched
+        if (cueDown && turn == 0) {
+            g_eightTurnSide = 1;
+            if (rulesWrite(nb::take::Write{v.player[0] + nb::take::kPlayerGroup, 4, static_cast<uint32_t>(cur),
+                                           static_cast<uint32_t>(cleared(1) ? nb::take::kOnThe8 : sideGroup[1]),
+                                           "group -> the other player's (turn passes, one controller)"},
+                           "8-ball hot-seat"))
+                logf("rules: 8-ball hot-seat: scratch on the giving-out shot: the turn passes");
+        }
+        return;
+    }
+    bool pottedAny = false, pottedOwn = false, jumped = false;
+    for (int i = 1; i < nb::kBalls; i++) {
+        if (!nb::wentDown(i, before, after, f)) continue;
+        if (i == 8) continue;
+        pottedAny = true;
+        if (grpOf(i) == sideGroup[turn]) pottedOwn = true;
+        if (nb::jumpedOff(i, before, after, f)) jumped = true;
+    }
+    const bool onEight = cleared(turn);
+    const bool firstLegal = f.firstHit >= 1 && (onEight ? f.firstHit == 8 : grpOf(f.firstHit) == sideGroup[turn]);
+    const bool foul = cueDown || f.firstHit < 0 || !firstLegal || jumped || (!f.railAfter && !pottedAny);
+    const bool keep = !foul && (onEight ? false : pottedOwn);
+    const int next = keep ? turn : 1 - turn;
+    const int32_t nextGroup = cleared(next) ? nb::take::kOnThe8 : sideGroup[next];
+    g_eightTurnSide = next;
+    if (nextGroup == cur) return;
+    if (rulesWrite(nb::take::Write{v.player[0] + nb::take::kPlayerGroup, 4, static_cast<uint32_t>(cur), static_cast<uint32_t>(nextGroup),
+                                   keep ? "group -> on the 8 (sides cleared, one controller)" : "group -> the other player's (turn passes, one controller)"},
+                   "8-ball hot-seat"))
+        logf("rules: 8-ball hot-seat: shot %d %s: %s", g_shots, foul ? "was a foul, turn passes" : keep ? "keeps the turn" : "missed, turn passes",
+             nb::take::groupName(nextGroup));
 }
 
 void shotEnded(const Snap& s, ULONGLONG now) {
@@ -2673,8 +2748,8 @@ void shotEnded(const Snap& s, ULONGLONG now) {
         return;
     }
     bool watchOnly = g_phase != kPlay9;
-    const bool giveGroups = watchOnly && g_rulesWanted && g_phase == kWatch8 && !g_eightAssigned;  // 1.7.5
-    if (!watchOnly || g_log8 || giveGroups) {
+    const bool eightRules = watchOnly && g_rulesWanted && g_phase == kWatch8;  // 1.7.5/1.7.6
+    if (!watchOnly || g_log8 || eightRules) {
         nb::ShotFacts f;
         if (!readFacts(f)) {
             logf("shot %d: the game's record of the shot could not be read", g_shots);
@@ -2682,7 +2757,10 @@ void shotEnded(const Snap& s, ULONGLONG now) {
         } else {
             describeShot(f, s, now);
             if (!watchOnly) nineBallRuling(f, s);
-            else if (giveGroups) eightGiveGroups(f, s);
+            else if (eightRules) {
+                const bool assignedNow = eightGiveGroups(f, s);
+                eightAdvanceTurn(f, s, assignedNow);
+            }
         }
     }
     research::event("shot_end", facts(s));

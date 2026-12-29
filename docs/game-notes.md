@@ -668,7 +668,18 @@ open-table pot handling.
   but at a table with no opponent object the plugin now gives out the groups itself when a shot pots balls
   of exactly one kind while both groups are still open (`planGiveGroups`/`eightGiveGroups`, at the shot's
   end, checking first that the script has not assigned): the shooter's group, the opposite for the other
-  player if that object exists, bit 18 set. The prompt then shows Spots/Stripes as intended.
+  player if that object exists, bit 18 set. The prompt then shows Spots/Stripes as intended, and the plugin
+  posts a "Spots/Stripes assigned to you" notice (the script's own assignment commentary never comes at such
+  a table). The native "move cue ball" line at the solo table is its standing cue-ball placement option
+  before a shot, not a foul ruling: after the plugin's assignment the log shows stripe-first legal pots with
+  no cue ball placement by the game and the turn kept.
+- **Hot-seat turns at a table with no opponent object (1.7.6).** The script's shooter there is always your
+  object, so after a miss the prompt stayed on the same group. For two players sharing one controller the
+  plugin now flips the single player group cell at each shot's end (`eightAdvanceTurn`, only when no
+  opponent object exists): a pot of your own balls keeps the turn, a miss or a foul (scratch, no hit,
+  wrong first ball, no cushion and nothing down, a jumped ball) passes it to the other group, and a side
+  that has cleared its balls becomes "on the 8" as 090330 does. The prompt reads that cell live, so it
+  shows Spots/Stripes for whoever is to play, and the script's own group foul checks apply to them.
 - **Menu, third retest.** With only the delayed settling set, a fast A press landed inside the 5-tick
   quiet window after opening: the list still showed the leftover row (9-Ball) while `g_menuRow` was
   8-Ball, and 8-ball started. `menuTick` now ignores A while a settling set is pending (logged once per
