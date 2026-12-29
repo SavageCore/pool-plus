@@ -1468,7 +1468,7 @@ int main() {
         g.mem.apply(flagsBack);
         CHECK(g.view(v) == nullptr && !(v.flags & take::kGroupsOut) && (v.flags & 0x28828800u) == 0x28828800u);
         CHECK(!take::planRestoreFlags(v, true, flagsBack));       // bit 18 already clear
-        CHECK(!take::planRestoreFlags(v, false, flagsBack));      // nothing written in this session
+        CHECK(!take::planRestoreFlags(v, false, flagsBack));      // bit 18 clear (and nothing pending)
         // the other base writes and both restores are not taken for the flags write
         for (int i = 0; i < n; i++)
             if (w[i].addr != flagsWrote) CHECK(!take::isGroupsOutWrite(w[i]));
@@ -1485,6 +1485,34 @@ int main() {
         CHECK(flagsBack.was == 0x20048800u && flagsBack.now == 0x20008800u);
         g2.mem.apply(flagsBack);
         CHECK(g2.view(v2) == nullptr && v2.flags == 0x20008800u);
+        // 1.7.3, the retest: in the 9-ball game bit 18 was already set at hit 1 (flags 0x00048800), so planBase
+        // made no flags write and the old isGroupsOutWrite arming never fired. Arming on sight does.
+        FakeGame g9;
+        g9.mem.put<uint32_t>(g9.game + take::kGameFlags, 0x00048800u);
+        take::View v9;
+        CHECK(g9.view(v9) == nullptr);
+        CHECK(take::groupsOutSeen(v9));
+        int n9 = take::planBase(v9, w, take::kMaxBaseWrites);
+        for (int i = 0; i < n9; i++) CHECK(!take::isGroupsOutWrite(w[i]));  // no transition write to arm on
+        const bool armedOnSight = take::groupsOutSeen(v9);
+        FakeGame g3;
+        g3.mem.put<uint32_t>(g3.game + take::kGameFlags, 0x20048800u);
+        take::View v3;
+        CHECK(g3.view(v3) == nullptr && take::groupsStillOpen(v3));
+        CHECK(take::planRestoreFlags(v3, armedOnSight, flagsBack));
+        CHECK(flagsBack.was == 0x20048800u && flagsBack.now == 0x20008800u);
+        g3.mem.apply(flagsBack);
+        CHECK(g3.view(v3) == nullptr && v3.flags == 0x20008800u);
+        // but once groups have been given out, a set bit 18 is the script's own (15078B) and is left alone,
+        // pending or not
+        FakeGame g4;
+        g4.mem.put<uint32_t>(g4.game + take::kGameFlags, 0x20048800u);
+        g4.mem.put<int32_t>(g4.you + take::kPlayerGroup, take::kStripes);
+        g4.mem.put<int32_t>(g4.opp + take::kPlayerGroup, take::kSolids);
+        take::View v4;
+        CHECK(g4.view(v4) == nullptr && !take::groupsStillOpen(v4));
+        CHECK(!take::planRestoreFlags(v4, true, flagsBack));
+        CHECK(!take::planRestoreFlags(v4, armedOnSight, flagsBack));
     }
 
     // ---- 1.8.0: the opponent's skill (src\skill.hpp) -------------------------------------------------------------

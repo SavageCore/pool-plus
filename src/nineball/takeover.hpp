@@ -360,8 +360,16 @@ inline bool planRestore8(const View& v, uint64_t wroteAt, Write& out) {
 inline bool isGroupsOutWrite(const Write& w) {
     return w.width == 4 && (w.now & kGroupsOut) && !(w.was & kGroupsOut) && (w.now & ~kGroupsOut) == w.was;
 }
+// 1.7.3 (retest of 1.7.2): bit 18 may already be set when a 9-ball game's first hit is read, before the takeover
+// writes anything (hit 1 read flags 0x00048800 and planBase made no flags write, so nothing armed the restore and
+// the next 8-ball game stayed on "open table"). The pending restore is therefore armed whenever bit 18 is seen in
+// a 9-ball game, not only on the takeover's own transition write.
+inline bool groupsOutSeen(const View& v) { return (v.flags & kGroupsOut) != 0; }
+// Both players still open (or no opponent object): groups have not been given out yet, so a set bit 18 can only be
+// the leak. Once groups are assigned the script sets bit 18 itself (15078B) and it must be left alone.
+inline bool groupsStillOpen(const View& v) { return v.group[0] == kOpen && (!v.player[1] || v.group[1] == kOpen); }
 inline bool planRestoreFlags(const View& v, bool pending, Write& out) {
-    if (!pending || !(v.flags & kGroupsOut)) return false;
+    if (!pending || !groupsOutSeen(v) || !groupsStillOpen(v)) return false;
     out = Write{v.game + kGameFlags, 4, v.flags, v.flags & ~kGroupsOut, "game flags: clear bit 18 (8-ball again: groups are given out)"};
     return true;
 }

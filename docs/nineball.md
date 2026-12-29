@@ -92,8 +92,11 @@ ball's path stopping at the blocker, and the cut angle.
   clears game over first. A 9 that drops after the script ruled is spotted, the turn as the script gave it.
 - **The 8's group** ("solids" in 9-ball) is put back to "on the 8" when the game is left and at the hits of
   an 8-ball game (it leaked into the next game). **The groups-out bit** (flags bit 18, "groups given out:
-  never") is cleared at the first hit of the next 8-ball game: it leaked too, and the script stayed on
-  "open table" for the whole 8-ball game after a 9-ball game. `rules: bih:` no longer logs the struck cue ball.
+  never") is cleared at the first hit of the next 8-ball game, while the groups are still open: it leaked
+  too, and the script stayed on "open table" for the whole 8-ball game after a 9-ball game. The restore is
+  armed whenever bit 18 is seen in a 9-ball game, not only when the takeover writes it: in the 1.7.2 retest
+  hit 1 of the 9-ball game already had bit 18 set (`0x00048800`), no takeover write armed the restore, and
+  the next 8-ball game was stuck again. `rules: bih:` no longer logs the struck cue ball.
 - `menu_seconds` defaults to 10.
 
 Built and tested offline (624 checks); not seen in the game yet.
@@ -190,10 +193,11 @@ With `rules = 0`, turns, groups and the end of the game are the game's 8-ball on
 
 - **The choice.** A game of pool starts as 8-ball. Before the break you can pick 9-ball from the
   game's own small list menu (the one a fridge or a shop counter opens), which appears with
-  *8-Ball* and *9-Ball* and closes by itself after a few seconds, as 8-ball. The plugin keeps
-  the list's highlight on its own row every tick (the game can open the list on the row left over
-  from an earlier visit, and moves the highlight itself on a d-pad press), so the row shown is
-  always the row A picks. Once the break is hit, the choice is over.
+  *8-Ball* and *9-Ball* and closes by itself after a few seconds, as 8-ball. The plugin follows VISE's
+  `list_menu_helpers` protocol for the highlight: it sets the game's highlight only once the buttons have
+  been quiet (5 ticks after opening, 15 after a press), never on a press tick and never every tick - the
+  game moves the highlight itself on a d-pad press, and setting it on the press tick moves it twice, which
+  left the shown row opposite the row A picks. Once the break is hit, the choice is over.
 - **The rack.** For 9-ball the balls 1 to 9 are put in a diamond: the 1 in front on the foot spot,
   the 9 in the middle, the others in a random order. The balls 10 to 15 are taken off the table.
   Picking 8-ball again before the break puts the game's own rack back.

@@ -637,6 +637,15 @@ open-table pot handling.
   restore state.
 - `g_rules8Group` (ball 8 group "solids" -> "on the 8") works as before; both restores can be written at
   the same hit.
+- **Retest (same day): that arming was not enough.** In the retest's 9-ball game hit 1 already read flags
+  `0x00048800` (bit 18 set before the takeover wrote anything), so `planBase` made no flags write,
+  `isGroupsOutWrite` never fired, `g_rules8Flags` stayed 0, and the next 8-ball game again read
+  `0x20048800` at its first hit and stayed on "open table" for 22 shots (`groups-out bit none (or never
+  set)`). The pending restore is now armed whenever bit 18 is *seen* in a 9-ball game (`groupsOutSeen`:
+  at the hit in `trap.hpp`, in the drained hit record and in `rulesTick`), whether the takeover wrote it or
+  it was already there. `planRestoreFlags` also requires both players still open (`groupsStillOpen`): once
+  the script itself has given out groups it sets bit 18 (15078B) and that write stands. Regression checks
+  cover the `0x00048800` sighting -> `0x20048800` -> `0x20008800` path and the groups-given-out case.
 
 ### The list menu's highlight (2026-12-29)
 
@@ -647,3 +656,14 @@ so the screen could show 9-Ball while A picked 8-Ball, and d-pad presses moved t
 as the plugin's. `menuOpen` now sets the highlight again once the list is open, `menuTick` sets it to
 `g_menuRow` every tick (the row shown is the row A picks), and `menuPressed` keeps the held state as
 `held || just` so a press seen once as "just pressed" and next tick as held counts once.
+
+**Retest (same day): setting it every tick was wrong too.** VISE's own
+`scripts\lib\list_menu_helpers.luau` (the reference implementation for this menu on 1.0.2.1) warns that
+setting the highlight on the tick of a d-pad press moves it twice: the game applies its own press movement
+after the plugin's absolute set, so with two rows the shown row ends up opposite the plugin's `g_menuRow`
+and A picks the game opposite the one shown (the retest: navigated to what was shown as 8-Ball, 9-ball
+started; the log's highlighted lines and the eventual rack disagree with the screen). The plugin now
+follows the helper exactly (`g_menuSync`): the highlight is set before opening, then again only once the
+buttons have been quiet - 5 ticks after opening, 15 ticks after a press (the press tick counts as the
+first) - so the game's own movement lands first and the set only corrects a list that opened on the wrong
+row or a press the game missed. Nothing is set on a press tick, and nothing is set every tick.

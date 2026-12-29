@@ -1279,6 +1279,13 @@ const char* const kMenuWords[2] = {"8-Ball", "9-Ball"};
 
 bool g_menuOpen, g_menuFailed, g_labelsLent;
 int g_menuRow;
+// VISE's scripts\lib\list_menu_helpers.luau, followed exactly: the game moves the list's highlight itself on a
+// d-pad press, so setting it on the tick of the press moves it twice (the shown row ends up opposite g_menuRow,
+// and A picks the other game). Instead the highlight is set again only once the buttons have been quiet:
+// 5 ticks after opening (a set made just before opening is sometimes ignored and the list opens on the row left
+// over from an earlier visit) and 15 ticks after a press. -1: no set pending.
+int g_menuSync = -1;
+constexpr int kMenuQuietAfterOpen = 5, kMenuQuietAfterPress = 15;
 ULONGLONG g_menuUntil;
 uint64_t g_setLabel, g_clearLabel;
 int g_labelNatives;  // 0 not looked up, 1 there, 2 not there
@@ -1313,6 +1320,7 @@ void menuClose(const char* why) {
         bool ok = g_inv.invoke_void(N::HUD::_CLOSE_LIST_MENU);
         logf("menu: closed (%s)%s", why, ok ? "" : ": the close call FAILED");
         g_menuOpen = false;
+        g_menuSync = -1;
     }
     giveLabelsBack();
 }
@@ -1374,9 +1382,10 @@ bool menuOpen(ULONGLONG now) {
     const uint32_t ctl[4] = {kMenuUp, kMenuDown, kMenuAccept, kMenuCancel};
     for (int i = 0; i < 4; ++i) g_menuHeld[i] = padState(N::PAD::IS_CONTROL_PRESSED, ctl[i]);
     // A highlight set just before opening is sometimes ignored (the list opens on whatever row it had
-    // before, in 1.0.2.1 the second one): set it again now that the list is open. menuTick keeps it on
-    // g_menuRow every tick, so the row shown is always the row A picks.
-    (void)g_inv.invoke_void(N::HUD::_SET_ENTITY_LIST_MENU_HIGHLIGHT, static_cast<int32_t>(g_menuRow));
+    // before, in 1.0.2.1 the second one): menuTick sets it again once the buttons have been quiet for
+    // kMenuQuietAfterOpen ticks (see g_menuSync above; setting it every tick, or on the tick of a
+    // press, moves the game's own highlight a second time and the shown row ends up opposite the pick).
+    g_menuSync = kMenuQuietAfterOpen;
     g_menuUntil = now + g_menuMs;
     logf("menu: shown (8-Ball, 9-Ball), closes by itself after %d s", g_menuMs / 1000);
     return true;
@@ -1402,7 +1411,8 @@ int menuTick(ULONGLONG now) {
     Pad pad = readPad();
     bool up = menuPressed(0, kMenuUp, pad.up), down = menuPressed(1, kMenuDown, pad.down);
     if (up != down) {
-        g_menuRow ^= 1;  // two rows, and the game wraps at both ends
+        g_menuRow ^= 1;  // two rows, and the game wraps at both ends, like the plugin's row
+        g_menuSync = kMenuQuietAfterPress;  // not set on this tick: the game is moving its highlight itself now
         g_menuUntil = now + g_menuMs;
         logf("menu: %s highlighted (row %d, %s)", kMenuWords[g_menuRow], g_menuRow + 1, up ? "up" : "down");
     }
@@ -1419,9 +1429,13 @@ int menuTick(ULONGLONG now) {
         menuClose("not answered in time");
         return 8;
     }
-    // The game moves the list's highlight by itself on a d-pad press (and wraps), and the list can open
-    // on the wrong row; setting it to g_menuRow every tick keeps what is shown equal to what A picks.
-    (void)g_inv.invoke_void(N::HUD::_SET_ENTITY_LIST_MENU_HIGHLIGHT, static_cast<int32_t>(g_menuRow));
+    // The buttons have been quiet: put the game's highlight on g_menuRow once (the tick of the press
+    // counts as the first, as in VISE's list_menu_helpers). By now the game has applied its own move, so
+    // this only corrects a list that opened on the wrong row or a press the game missed.
+    if (g_menuSync > 0 && --g_menuSync == 0) {
+        g_menuSync = -1;
+        (void)g_inv.invoke_void(N::HUD::_SET_ENTITY_LIST_MENU_HIGHLIGHT, static_cast<int32_t>(g_menuRow));
+    }
     return 0;
 }
 
@@ -2035,11 +2049,15 @@ void rulesDrainHits() {
                 g_eightGame = r.game;
             }
             if (!g_rl.eightLogged || r.nWrites) {
+                const char* flagsState = !nb::take::groupsOutSeen(v)
+                                             ? (trap::g_rules8Flags ? "none (or cleared)" : "none (or never set)")
+                                             : trap::g_rules8Flags && nb::take::groupsStillOpen(v)
+                                                   ? "still to be cleared"
+                                                   : "set, left alone (groups given out, or not seen in a 9-ball game this session)";
                 logf("rules: 8-ball game: at the hit: flags 0x%08X (bit 29 %d, bit 18 %d), game over %u, winner %d; the ball 8 group %s; this session's "
                      "ball 8 write %s, groups-out bit %s",
                      v.flags, (v.flags >> 29) & 1, (v.flags & nb::take::kGroupsOut) != 0, v.over, v.winner, nb::take::groupName(v.ball[8].group),
-                     trap::g_rules8Group ? "still to be put back" : "none (or put back)",
-                     trap::g_rules8Flags ? ((v.flags & nb::take::kGroupsOut) ? "still to be cleared" : "none (or cleared)") : "none (or never set)");
+                     trap::g_rules8Group ? "still to be put back" : "none (or put back)", flagsState);
                 rulesLogBalls("at the hit of an 8-ball game", v);
             }
             g_rl.eightLogged = true;
@@ -2074,6 +2092,7 @@ void rulesDrainHits() {
         g_rl.game = r.game;
         g_rl.code = r.code;
         const nb::take::View& v = r.v;
+        if (nb::take::groupsOutSeen(v)) trap::g_rules8Flags = 1;  // 1.7.3: seen at a 9-ball hit counts, written or not
         char opp[192];
         if (v.player[1] && v.opponent)
             sprintf_s(opp, "the opponent 0x%llX index %u (group %s)", static_cast<unsigned long long>(v.player[1]), v.index[1],
@@ -2084,9 +2103,10 @@ void rulesDrainHits() {
         else
             sprintf_s(opp, "no opponent object yet (game+0x160 is 0)");
         logf("rules: hit %d: you 0x%llX index %u (group %s), %s; shooter %s (from player 0x%llX); "
-             "flags 0x%08X (bit 29 %d), game over %u, winner %d, timers 0x%X/0x%X",
+             "flags 0x%08X (bit 29 %d, bit 18 %d), game over %u, winner %d, timers 0x%X/0x%X",
              g_rl.hits, static_cast<unsigned long long>(v.player[0]), v.index[0], nb::take::groupName(v.group[0]), opp, sideName(v.shooterSide()),
-             static_cast<unsigned long long>(r.self), v.flags, (v.flags >> 29) & 1, v.over, v.winner, v.waitTimer, v.turnTimer);
+             static_cast<unsigned long long>(r.self), v.flags, (v.flags >> 29) & 1, (v.flags & nb::take::kGroupsOut) != 0, v.over, v.winner,
+             v.waitTimer, v.turnTimer);
         rulesLogBalls("at the hit (before the writes)", v);
         if (!g_rl.ball8GroupLogged && v.ball[8].group != nb::take::kOnThe8 && v.ball[8].group != nb::take::kSolids) {
             g_rl.ball8GroupLogged = true;
@@ -2253,6 +2273,7 @@ void rulesTick(const Snap& s, ShotEvent ev, ULONGLONG now) {
     }
     nb::take::View v;
     if (!rulesView(v)) return;
+    if (nb::take::groupsOutSeen(v)) trap::g_rules8Flags = 1;  // 1.7.3: arm the restore on sight in a 9-ball game
     // the base: groups open, bit 18, ball 8 down and not "on the 8", 10-15 off the table
     nb::take::Write w[nb::take::kMaxBaseWrites];
     int n = nb::take::planBase(v, w, nb::take::kMaxBaseWrites);
