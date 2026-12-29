@@ -255,6 +255,7 @@ bool g_pending;
 ULONGLONG g_nextOpen;
 bool g_dsValid;
 BYTE g_dsHat = 8, g_dsBtn = 0, g_dsFace = 0;
+BYTE g_dsLX = 128, g_dsLY = 128;  // left stick axes (0..255, centre 128): the game's list takes stick input too
 
 bool isDualSense(HANDLE h) {
     HIDD_ATTRIBUTES a{sizeof(a)};
@@ -307,6 +308,7 @@ void hidClose() {
     g_hid = INVALID_HANDLE_VALUE;
     if (g_ov.hEvent) { CloseHandle(g_ov.hEvent); g_ov.hEvent = nullptr; }
     g_dsValid = false;
+    g_dsLX = g_dsLY = 128;
     g_dsHat = 8;
     g_dsBtn = 0;
     g_dsFace = 0;
@@ -347,6 +349,12 @@ void hidPoll() {
             g_dsBtn = g_report[b];
             g_dsFace = g_report[b - 1];
             g_dsHat = g_dsFace & 0x0F;
+            // Left stick: bytes 1-2 of the USB report, 2-3 of the Bluetooth one (the buttons sit one later there too).
+            const int ax = got >= 11 && g_report[0] == 0x31 ? 2 : 1;
+            if (ax + 1 < static_cast<int>(got)) {
+                g_dsLX = g_report[ax];
+                g_dsLY = g_report[ax + 1];
+            }
             g_dsValid = true;
         }
     }
@@ -365,6 +373,11 @@ Pad readPad() {
         p.r1 = (g_dsBtn & 0x02) != 0;
         p.create = (g_dsBtn & 0x10) != 0;
         p.l3 = (g_dsBtn & 0x40) != 0;
+        // A pushed stick is a menu direction too (edges are taken in menuPressed, held-at-open is not a press).
+        p.up = p.up || g_dsLY < 64;
+        p.down = p.down || g_dsLY > 192;
+        p.left = p.left || g_dsLX < 64;
+        p.right = p.right || g_dsLX > 192;
     }
     // XInput: asking an empty slot is slow, so the empty ones are asked again only twice a second.
     static ULONGLONG nextFull;
@@ -382,6 +395,10 @@ Pad readPad() {
         p.right = p.right || (b & XINPUT_GAMEPAD_DPAD_RIGHT);
         p.up = p.up || (b & XINPUT_GAMEPAD_DPAD_UP);
         p.down = p.down || (b & XINPUT_GAMEPAD_DPAD_DOWN);
+        p.up = p.up || s.Gamepad.sThumbLY > 20000;
+        p.down = p.down || s.Gamepad.sThumbLY < -20000;
+        p.left = p.left || s.Gamepad.sThumbLX < -20000;
+        p.right = p.right || s.Gamepad.sThumbLX > 20000;
         p.l3 = p.l3 || (b & XINPUT_GAMEPAD_LEFT_THUMB);
         p.l1 = p.l1 || (b & XINPUT_GAMEPAD_LEFT_SHOULDER);
         p.r1 = p.r1 || (b & XINPUT_GAMEPAD_RIGHT_SHOULDER);
@@ -1286,6 +1303,13 @@ int g_menuRow;
 // over from an earlier visit) and 15 ticks after a press. -1: no set pending.
 int g_menuSync = -1;
 bool g_menuEarlyLogged;  // an A press was ignored while the list was still settling (logged once per opening)
+// Walking to the table pushes the stick that also steers the list's highlight: the menu opens only once the
+// player has been still for a few ticks (5 s fallback), so the walk-in never moves the prompt.
+bool g_menuPending;
+ULONGLONG g_menuPendingAt;
+int g_menuStill;
+bool g_menuPosValid;
+float g_menuLastPos[3];
 constexpr int kMenuQuietAfterOpen = 5, kMenuQuietAfterPress = 15;
 ULONGLONG g_menuUntil;
 uint64_t g_setLabel, g_clearLabel;
@@ -1379,9 +1403,17 @@ bool menuOpen(ULONGLONG now) {
     }
     g_menuOpen = true;
     g_menuRow = 0;
-    // A button already down when the list opens is not a press on the list.
+    // A button already down when the list opens is not a press on the list (the stick pushed to walk here
+    // included: readPad's directions are snapshotted too, so holding a direction is not an edge).
     const uint32_t ctl[4] = {kMenuUp, kMenuDown, kMenuAccept, kMenuCancel};
     for (int i = 0; i < 4; ++i) g_menuHeld[i] = padState(N::PAD::IS_CONTROL_PRESSED, ctl[i]);
+    {
+        Pad heldNow = readPad();
+        if (heldNow.up) g_menuHeld[0] = true;
+        if (heldNow.down) g_menuHeld[1] = true;
+        if (heldNow.left) g_menuHeld[0] = true;
+        if (heldNow.right) g_menuHeld[1] = true;
+    }
     // A highlight set just before opening is sometimes ignored (the list opens on whatever row it had
     // before, in 1.0.2.1 the second one): set it again at once (it may land) and let menuTick set it once
     // more once the buttons have been quiet for kMenuQuietAfterOpen ticks (see g_menuSync above; setting
@@ -1478,6 +1510,35 @@ bool g_pending9;                    // 9-ball is wanted; waiting until the table
 ULONGLONG g_pendingUntil, g_pendingNext;
 bool g_wasLeft, g_wasRight, g_wasKey8, g_wasKey9;
 Snap g_baseline;                    // the game's own layout: where 8-ball goes back to
+
+// Open the pending choice menu once the player has stopped walking (the stick that walks also steers the
+// list). True when the tick is done (opened, or fell back to the D-pad); false while still waiting.
+bool menuSettleOpen(ULONGLONG now) {
+    Vec3 p;
+    bool still = false;
+    if (playerPos(p)) {
+        if (g_menuPosValid) {
+            const float dx = p.x - g_menuLastPos[0], dy = p.y - g_menuLastPos[1], dz = p.z - g_menuLastPos[2];
+            still = dx * dx + dy * dy + dz * dz < 0.0004f;  // under ~2 cm since the last tick: standing, not walking
+        }
+        g_menuLastPos[0] = p.x;
+        g_menuLastPos[1] = p.y;
+        g_menuLastPos[2] = p.z;
+        g_menuPosValid = true;
+    }
+    g_menuStill = still ? g_menuStill + 1 : 0;
+    if (g_menuStill < 20 && now - g_menuPendingAt < 5000) return false;
+    g_menuPending = false;
+    if (menuOpen(now)) return true;
+    g_dpadOn = true;
+    g_nextOpen = 0;
+    Pad pad0 = readPad();
+    g_wasLeft = pad0.left;
+    g_wasRight = pad0.right;
+    logf("choice: 8-ball unless D-pad right (or the 9 key) before the break");
+    hint("8-BALL", "D-pad right: 9-ball.", 2.5f);
+    return true;
+}
 
 // the shot in progress
 bool g_inShot, g_shotMoved, g_leftRack;
@@ -1635,6 +1696,7 @@ void stopChoosing(const char* why) {
     g_dpadOn = false;
     g_mayChoose = false;
     g_pending9 = false;
+    g_menuPending = false;
 }
 
 // Something is not as expected: stop touching the game, keep watching it as 8-ball.
@@ -2678,7 +2740,7 @@ bool eightGiveGroups(const nb::ShotFacts& f, const Snap& s) {
         g_eightTurnSide = side;
         // The script's own assignment toast (1500A8 commentary) never comes at a table where it does not assign:
         // say it here instead, once.
-        hint("8-BALL", grp == nb::take::kSolids ? "Spots assigned to you." : "Stripes assigned to you.", 4.0f);
+        hint("8-BALL", grp == nb::take::kSolids ? "Solid assigned to you." : "Stripes assigned to you.", 4.0f);
         return true;  // assigned on this shot
     }
     return false;
@@ -2696,7 +2758,6 @@ void eightAdvanceTurn(const nb::ShotFacts& f, const Snap& s, bool assignedNow) {
     if (nb::take::readView([](uint64_t a, void* out, size_t n) { return rd(static_cast<uintptr_t>(a), out, n); }, g_eightSelf, v, why, sizeof(why))) return;
     if (v.player[1] || v.group[0] == nb::take::kOpen) return;  // an opponent object exists: the script runs the turns
     const nb::TableState before = tableState(g_before), after = tableState(s);
-    if (nb::wentDown(8, before, after, f)) return;  // the 8 went down: the script decides the game now
     auto grpOf = [](int slot) { return slot == 8 ? nb::take::kOnThe8 : slot < 8 ? nb::take::kSolids : nb::take::kStripes; };
     const int32_t sideGroup[2] = {g_eightSide0Group, g_eightSide0Group == nb::take::kSolids ? nb::take::kStripes : nb::take::kSolids};
     auto cleared = [&](int side) {
@@ -2708,8 +2769,29 @@ void eightAdvanceTurn(const nb::ShotFacts& f, const Snap& s, bool assignedNow) {
     const int32_t cur = v.group[0];
     const bool cueDown = nb::wentDown(0, before, after, f);
     auto toastFor = [](int32_t g) {
-        hint("8-BALL", g == nb::take::kSolids ? "Spots to play." : g == nb::take::kStripes ? "Stripes to play." : "On the 8-ball.", 3.0f);
+        hint("8-BALL", g == nb::take::kSolids ? "Solid to play." : g == nb::take::kStripes ? "Stripes to play." : "On the 8-ball.", 3.0f);
     };
+    if (nb::wentDown(8, before, after, f)) {
+        // The 8 is down. Legally (side cleared before the shot, the 8 first, no scratch) 19A8D5 ends the game in
+        // a two-player game; at this table the script never does (2026-12-29 retest: a legal 8 potted and play
+        // went on), so write the same end cells its legal-8 path writes, as the 9-ball win does.
+        bool clearedBefore = true;
+        for (int i = 1; i < nb::kBalls; i++)
+            if (grpOf(i) == sideGroup[turn] && before.on[i]) clearedBefore = false;
+        const bool legal = clearedBefore && !cueDown && f.firstHit == 8;
+        logf("rules: 8-ball hot-seat: the 8 went down (%s)", legal ? "legal: side cleared, the 8 first, no scratch" : "not legal: the script decides");
+        if (legal && v.over == 0) {
+            bool ok = true;
+            if (v.winner != static_cast<int32_t>(v.index[0]))
+                ok = rulesWrite(nb::take::Write{v.game + nb::take::kGameWinner, 4, static_cast<uint32_t>(v.winner),
+                                                 static_cast<uint32_t>(v.index[0]), "winner = the shooter's player index"},
+                                "8-ball: the 8 down legally");
+            if (ok)
+                ok = rulesWrite(nb::take::Write{v.game + nb::take::kGameOver, 1, v.over, 1, "game over = 1"}, "8-ball: the 8 down legally");
+            if (ok) hint("8-BALL", turn == 0 ? "You win the rack." : "The other player wins the rack.", 6.0f);
+        }
+        return;
+    }
     if (assignedNow) {  // this shot just gave out the groups: the shooter keeps the turn unless he scratched
         if (cueDown && turn == 0) {
             g_eightTurnSide = 1;
@@ -2827,6 +2909,7 @@ void preTick(const Snap& s, ULONGLONG now) {
         return;
     }
     if (!g_mayChoose) return;
+    if (g_menuPending && menuSettleOpen(now)) return;  // opened (or fell back to the D-pad) this tick
     bool k8 = keyHeld(g_key8), k9 = keyHeld(g_key9);
     bool p8 = k8 && !g_wasKey8, p9 = k9 && !g_wasKey9;
     g_wasKey8 = k8;
@@ -2878,6 +2961,7 @@ void follow(const SimRef& sim, const Snap& s, bool fresh, ULONGLONG now) {
     g_pending9 = false;
     g_mayChoose = false;
     g_dpadOn = false;
+    g_menuPending = false;
     resetShotTracking();
     g_roles.swap89 = g_swap89;
     if (!fresh) {
@@ -2897,7 +2981,14 @@ void follow(const SimRef& sim, const Snap& s, bool fresh, ULONGLONG now) {
         g_mayChoose = true;
         g_wasKey8 = keyHeld(g_key8);
         g_wasKey9 = keyHeld(g_key9);
-        if (g_picker == kPickMenu && menuOpen(now)) return;
+        if (g_picker == kPickMenu) {
+            // Not at once: the stick that walked here also steers the list. menuSettleOpen opens it in preTick.
+            g_menuPending = true;
+            g_menuPendingAt = now;
+            g_menuStill = 0;
+            g_menuPosValid = false;
+            return;
+        }
         g_dpadOn = true;
         g_nextOpen = 0;
         Pad p = readPad();
@@ -3442,7 +3533,7 @@ void guideTick(const Snap& s, ULONGLONG now) {
 
 // ---- the floating line: which ball to go for ([aim] prompt) ------------------------------------------
 // While you aim, the game's interaction prompt (the small floating line) says what you are on: your
-// group in 8-ball ("Spots", "Stripes", "The 8-ball", "Open table") or the lowest ball in 9-ball. One
+// group in 8-ball ("Solid", "Stripes", "The 8-ball", "Open table", in the game's own words) or the lowest ball in 9-ball. One
 // line, refreshed in place, taken down when you stop aiming or a shot starts.
 std::string g_ballPrompt;
 ULONGLONG g_ballPromptAt;
@@ -3500,7 +3591,7 @@ void promptTick(const Snap& s, ULONGLONG now) {
         sprintf_s(body, lowest > 0 ? "Pot the %d" : "No ball on", lowest);
     } else {
         int32_t grp = v.group[0];
-        sprintf_s(body, grp == nb::take::kOpen ? "Open table" : grp == nb::take::kOnThe8 ? "Pot the 8" : grp == nb::take::kSolids ? "Spots" : "Stripes");
+        sprintf_s(body, grp == nb::take::kOpen ? "Open table" : grp == nb::take::kOnThe8 ? "Pot the 8" : grp == nb::take::kSolids ? "Solid" : "Stripes");
     }
     if (g_ballPrompt != body) {
         if (g_verbose) logf("prompt: showing \"%s\"", body);

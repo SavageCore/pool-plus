@@ -61,7 +61,7 @@ own longer one while you aim, from the same fitted simulation as the computer's 
 - **No ghost line after a shot**: the line is held off after a shot ends until the cue heading moves by
   0.2 rad, so the last shot's path is not left on screen.
 - **Which ball to go for** (`[aim] prompt`, `prompt_toggle`): while you aim, the game's floating
-  interaction prompt says your group in 8-ball (*Spots*, *Stripes*, *The 8-ball*, *Open table*) or
+  interaction prompt says your group in 8-ball (*Solid*, *Stripes*, *The 8-ball*, *Open table*) or
   *Pot the N* for the lowest ball in 9-ball. It is taken down during a shot and the opponent's turn and
   shown again when you can aim, and re-shown every 2 s in case the game drops it. `prompt: ...` lines in
   `vise.log` say why it is off. Y (pad triangle, or keyboard Y) shows and hides it; the choice is kept
