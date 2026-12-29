@@ -1953,6 +1953,60 @@ void rulesLogBalls(const char* when, const nb::take::View& v) {
     logf("rules: balls %s: %s", when, line);
 }
 
+// Diagnostics for a failed layout check at the hit: which cells of the game object hold player-like objects
+// (objects whose +0x278 points back at the game), and the pointer cells near the mapped game cell of the hitting
+// player. Only logged when readView fails; the values let a guessed offset or a changed layout be settled from one game.
+void rulesScanLayout(uint64_t game, uint64_t self) {
+    if (game) {
+        char buf[1000];
+        int n = snprintf(buf, sizeof(buf), "rules: layout: game 0x%llX", static_cast<unsigned long long>(game));
+        uint64_t t = 0;
+        if (rd(game, &t, 8)) n += snprintf(buf + n, sizeof(buf) - n, " type 0x%llX", static_cast<unsigned long long>(t));
+        int cands = 0;
+        for (uint32_t off = 0; off + 8 <= 0x268 && n < 800; off += 8) {
+            uint64_t p = 0, back = 0;
+            if (!rd(game + off, &p, 8) || p < 0x10000 || p >= 0x0000800000000000ull) continue;
+            if (rd(p + nb::take::kPlayerGame, &back, 8) && back == game) {
+                int32_t grp = 0;
+                uint8_t idx = 0;
+                uint64_t ty = 0;
+                rd(p + nb::take::kPlayerGroup, &grp, 4);
+                rd(p + nb::take::kPlayerIndex, &idx, 1);
+                rd(p, &ty, 8);
+                n += snprintf(buf + n, sizeof(buf) - n, "; player-like +0x%X=0x%llX type 0x%llX group 0x%08X index %u", off,
+                              static_cast<unsigned long long>(p), static_cast<unsigned long long>(ty), static_cast<unsigned>(grp),
+                              static_cast<unsigned>(idx));
+                cands++;
+            }
+        }
+        if (!cands) n += snprintf(buf + n, sizeof(buf) - n, "; no cell points to an object back at the game");
+        logf("%s", buf);
+        if (!cands) {
+            n = snprintf(buf, sizeof(buf), "rules: layout: game 0x%llX readable pointer cells", static_cast<unsigned long long>(game));
+            for (uint32_t off = 0; off + 8 <= 0x268 && n < 850; off += 8) {
+                uint64_t p = 0, ty = 0;
+                if (!rd(game + off, &p, 8) || p < 0x10000 || p >= 0x0000800000000000ull || !rd(p, &ty, 8) || !ty) continue;
+                n += snprintf(buf + n, sizeof(buf) - n, "; +0x%X=0x%llX/0x%llX", off, static_cast<unsigned long long>(p),
+                              static_cast<unsigned long long>(ty));
+            }
+            logf("%s", buf);
+        }
+    }
+    if (self) {
+        char buf[1000];
+        int n = snprintf(buf, sizeof(buf), "rules: layout: hitting player 0x%llX pointer cells 0x240..0x2D8",
+                         static_cast<unsigned long long>(self));
+        for (uint32_t off = 0x240; off + 8 <= 0x2D8; off += 8) {
+            uint64_t p = 0, t = 0;
+            if (!rd(self + off, &p, 8) || p < 0x10000 || p >= 0x0000800000000000ull) continue;
+            if (!rd(p, &t, 8) || !t) continue;
+            n += snprintf(buf + n, sizeof(buf) - n, "; +0x%X=0x%llX/0x%llX", off, static_cast<unsigned long long>(p),
+                          static_cast<unsigned long long>(t));
+        }
+        logf("%s", buf);
+    }
+}
+
 // The records of the hit breakpoint (trap.hpp rulesAtHit).
 void rulesDrainHits() {
     trap::RulesRec recs[trap::kRulesRing];
@@ -1961,9 +2015,11 @@ void rulesDrainHits() {
         const trap::RulesRec& r = recs[i];
         if (r.eight) {  // 1.7.1: a game that is not 9-ball: only the ball 8 group is put back
             if (!r.ok) {
-                if (!g_rl.eightLogged)
+                if (!g_rl.eightLogged) {
                     logf("rules: 8-ball game: at the hit: the checks did not hold (%s%s%s): the ball 8 group is not looked at", r.why ? r.why : "?",
                          r.detail[0] ? ": " : "", r.detail);
+                    rulesScanLayout(r.game, r.self);
+                }
                 g_rl.eightLogged = true;
                 continue;
             }
@@ -1992,6 +2048,7 @@ void rulesDrainHits() {
         if (!r.ok) {
             logf("rules: at the hit: the checks did not hold: %s%s%s (player 0x%llX, code 0x%llX); nothing written", r.why ? r.why : "?",
                  r.detail[0] ? ": " : "", r.detail, static_cast<unsigned long long>(r.self), static_cast<unsigned long long>(r.code));
+            rulesScanLayout(r.game, r.self);
             rulesStandDown("a check at the hit failed", r.why);
             continue;
         }

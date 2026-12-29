@@ -209,8 +209,21 @@ const char* readView(Rd&& rd, uint64_t self, View& v, char* why, size_t whyLen) 
     if (!q(self + kPlayerGame, v.game) || !v.game || !q(v.game, typeGame) || !typeGame) return "the player has no game object";
     if (!q(v.game + kGameOpponent, v.opponent) || !q(v.game + kGameShooter, v.shooter) || !q(v.game + kGameYou, v.you))
         return "the game's player cells cannot be read";
-    if (!v.opponent || !v.you || v.opponent == v.you) return "the game's two players are not two objects";
-    if (self != v.opponent && self != v.you) return "the hitting player is not one of the game's two";
+    if (!v.opponent || !v.you || v.opponent == v.you) {
+        snprintf(why, whyLen, "opp 0x%llX shoot 0x%llX you 0x%llX self 0x%llX game 0x%llX types 0x%llX/0x%llX",
+                 static_cast<unsigned long long>(v.opponent), static_cast<unsigned long long>(v.shooter),
+                 static_cast<unsigned long long>(v.you), static_cast<unsigned long long>(self),
+                 static_cast<unsigned long long>(v.game), static_cast<unsigned long long>(typeSelf),
+                 static_cast<unsigned long long>(typeGame));
+        return "the game's two players are not two objects";
+    }
+    if (self != v.opponent && self != v.you) {
+        snprintf(why, whyLen, "self 0x%llX opp 0x%llX shoot 0x%llX you 0x%llX game 0x%llX",
+                 static_cast<unsigned long long>(self), static_cast<unsigned long long>(v.opponent),
+                 static_cast<unsigned long long>(v.shooter), static_cast<unsigned long long>(v.you),
+                 static_cast<unsigned long long>(v.game));
+        return "the hitting player is not one of the game's two";
+    }
     v.player[0] = v.you;
     v.player[1] = v.opponent;
     if (v.shooterSide() < 0) return "the shooter is not one of the two players";
