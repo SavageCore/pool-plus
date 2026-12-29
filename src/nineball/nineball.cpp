@@ -2062,10 +2062,18 @@ void rulesDrainHits() {
         g_rl.game = r.game;
         g_rl.code = r.code;
         const nb::take::View& v = r.v;
-        logf("rules: hit %d: you 0x%llX index %u (group %s), the opponent 0x%llX index %u (group %s); shooter %s (from player 0x%llX); "
+        char opp[192];
+        if (v.player[1] && v.opponent)
+            sprintf_s(opp, "the opponent 0x%llX index %u (group %s)", static_cast<unsigned long long>(v.player[1]), v.index[1],
+                      nb::take::groupName(v.group[1]));
+        else if (v.player[1])
+            sprintf_s(opp, "no opponent object (game+0x160 is 0), the shooter 0x%llX checked as the opponent: index %u (group %s)",
+                      static_cast<unsigned long long>(v.player[1]), v.index[1], nb::take::groupName(v.group[1]));
+        else
+            sprintf_s(opp, "no opponent object yet (game+0x160 is 0)");
+        logf("rules: hit %d: you 0x%llX index %u (group %s), %s; shooter %s (from player 0x%llX); "
              "flags 0x%08X (bit 29 %d), game over %u, winner %d, timers 0x%X/0x%X",
-             g_rl.hits, static_cast<unsigned long long>(v.player[0]), v.index[0], nb::take::groupName(v.group[0]),
-             static_cast<unsigned long long>(v.player[1]), v.index[1], nb::take::groupName(v.group[1]), sideName(v.shooterSide()),
+             g_rl.hits, static_cast<unsigned long long>(v.player[0]), v.index[0], nb::take::groupName(v.group[0]), opp, sideName(v.shooterSide()),
              static_cast<unsigned long long>(r.self), v.flags, (v.flags >> 29) & 1, v.over, v.winner, v.waitTimer, v.turnTimer);
         rulesLogBalls("at the hit (before the writes)", v);
         if (!g_rl.ball8GroupLogged && v.ball[8].group != nb::take::kOnThe8 && v.ball[8].group != nb::take::kSolids) {
@@ -2241,7 +2249,7 @@ void rulesTick(const Snap& s, ShotEvent ev, ULONGLONG now) {
         if (g_rl.armed && !g_rl.restDone)
             logf("rules: shot %d: the next hit came before the script had ruled the last shot (window %s)", g_shots, g_rl.restOpen ? "open" : "not open");
         g_rl.shooterSide = v.shooterSide();
-        g_rl.shooterIndex = v.index[g_rl.shooterSide];
+        g_rl.shooterIndex = g_rl.shooterSide >= 0 ? v.index[g_rl.shooterSide] : 0;
         g_rl.winnerBefore = v.winner;
         g_rl.ourOver = false;
         g_rl.armed = true;
@@ -2429,7 +2437,7 @@ void rulesShotEnded(const nb::Ruling& r) {
          "shooter %s, groups %s/%s, ball 8 %s, ball 9 %s; the script took the ruling: %s; %d write(s) in this game so far%s",
          g_shots, nb::take::verdictName(r), v.flags, (v.flags & nb::take::kFoul) != 0, (v.flags & nb::take::kLegalPot) != 0,
          (v.flags & nb::take::kGroupsOut) != 0, v.over, v.winner, sideName(v.shooterSide()), nb::take::groupName(v.group[0]),
-         nb::take::groupName(v.group[1]), nb::take::stateName(v.ball[8].state), nb::take::stateName(v.ball[9].state),
+         v.player[1] ? nb::take::groupName(v.group[1]) : "none yet", nb::take::stateName(v.ball[8].state), nb::take::stateName(v.ball[9].state),
          g_rl.restDone ? nb::take::consumedName(g_rl.consumed) : "NOT YET (window still open)", g_rl.writes,
          r.win ? (v.over == 1 ? "; the game should end now with that winner (look for STAT_POOL_GAME_ENDED)"
                               : "; game over is NOT set: the takeover missed the end")
@@ -3333,6 +3341,7 @@ void promptTick(const Snap& s, ULONGLONG now) {
 void play9Tick(const Snap& s, ShotEvent ev, ULONGLONG now) {
     if (ev == kStarted) {
         g_keep = CueKeep{};
+        g_reparks = 0;  // 1.0.2.1 puts balls 10-15 back once at the rest of every shot: a fresh allowance for each shot
         icDrainLog();
         if (g_icReplaced) {
             g_icReplaced = false;

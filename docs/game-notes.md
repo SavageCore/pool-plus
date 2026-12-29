@@ -575,3 +575,26 @@ and the plan line's margin, cue ball rest, risky / near a pocket and turned-down
   bridge (`custom_menu.json`, item types `action` / `toggle`) and the C++ table from `vise_menu_get_ext_v1`
   (`vise_menu_register_submenu`, `_action`, `_toggle`, `_unregister_item`, `_unregister_submenu`; not in the
   SDK headers). No slider or value item.
+
+## No opponent object in 1.0.2.1 9-ball sessions (2026-12-29)
+
+A Tequila session (`vise.log`, 16 shots in one 9-ball rack, 1.0.2.1) showed the game object's opponent cell
+`+0x160` is 0 at **every** hit and tick of the game, not only at the break. `+0x168` (shooter) and `+0x170`
+(you) both point at the same player object (`0x29CD01178`, type `0x15ABA68BA0`, game back-pointer `+0x278`
+to `0x29CE6CE08`), and `HIT_POOL_CUE_BALL` is called with that object for every shot, including after the
+turn should have passed. The 1.5.1 trap had `+0x160` constant as the second player; this build/session has
+no second player object at all (the mission's 9-ball is played by the same player every shot).
+
+- `readView` used to reject `opponent == 0` ("the game's two players are not two objects"), so the takeover
+  stood down at the first hit and the script re-racked 10-15 after each shot.
+- `readView` now accepts an absent opponent (`+0x160 == 0`) while the shooter is you or 0 (cleared); if
+  `+0x160` is 0 but the shooter is another object, that shooter is checked as the opponent. `you` (and
+  the game, settings and ball array) is still validated; `player[1]`, `group[1]` and `index[1]` stay 0
+  and no write targets the absent opponent (planBase skips its group). `shooterSide()` is 0 for you and
+  -1 for no shooter.
+- The 1.0.2.1 script also puts balls 10-15 back on the bed once at the rest of every shot (its 8-ball
+  re-rack). `play9Tick` takes them out again; `g_reparks` (cap 5) is now reset at each shot start, so the
+  once-per-shot re-put never stands the 9-ball mode down, while a stuck game that re-puts them repeatedly
+  between two shots still does.
+- `rulesScanLayout` diagnostics stay only on failures; `rules: hit` now logs "no opponent object yet
+  (game+0x160 is 0)" and the `rules: shot N over` line logs "none yet" for the opponent group.

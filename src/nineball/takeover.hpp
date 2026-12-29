@@ -13,7 +13,7 @@
 //     +0x0DC u32  flags: bit 5 foul, bit 6 legal pot (keep the table), bit 9 legal break done, bit 18 groups given
 //                 out, bit 27 shot in motion
 //     +0x0EC i32  the winner's player index
-//     +0x160/+0x168/+0x170 ptr  the opponent, the shooter, you
+//     +0x160/+0x168/+0x170 ptr  the opponent (0 until the opponent exists), the shooter, you
 //     +0x1E4 u32  the timer of 19C518 while it waits (messages, the AI) before it rules the shot (0 when not waiting)
 //     +0x200 u32  the 30 s timer 1787F5 registers when it has ruled the shot (a new id at every ruling)
 //     +0x220 ptr  the table settings: +0x38 the ball array (16 entries), +0x7C the game kind (0x931B0408 8-ball)
@@ -187,7 +187,7 @@ struct View {
     int32_t kind = 0;
     uint32_t count = 0, size = 0;
     Entry ball[kBalls];
-    int shooterSide() const { return shooter == player[0] ? 0 : shooter == player[1] ? 1 : -1; }
+    int shooterSide() const { return !shooter ? -1 : shooter == player[0] ? 0 : shooter == player[1] ? 1 : -1; }
     uint64_t entry(int slot) const { return balls + kArrData + static_cast<uint64_t>(slot) * size; }
 };
 
@@ -209,7 +209,14 @@ const char* readView(Rd&& rd, uint64_t self, View& v, char* why, size_t whyLen) 
     if (!q(self + kPlayerGame, v.game) || !v.game || !q(v.game, typeGame) || !typeGame) return "the player has no game object";
     if (!q(v.game + kGameOpponent, v.opponent) || !q(v.game + kGameShooter, v.shooter) || !q(v.game + kGameYou, v.you))
         return "the game's player cells cannot be read";
-    if (!v.opponent || !v.you || v.opponent == v.you) {
+    if (!v.you) {
+        snprintf(why, whyLen, "opp 0x%llX shoot 0x%llX you 0x0 self 0x%llX game 0x%llX types 0x%llX/0x%llX",
+                 static_cast<unsigned long long>(v.opponent), static_cast<unsigned long long>(v.shooter),
+                 static_cast<unsigned long long>(self), static_cast<unsigned long long>(v.game),
+                 static_cast<unsigned long long>(typeSelf), static_cast<unsigned long long>(typeGame));
+        return "the game has no player object for you";
+    }
+    if (v.opponent == v.you) {
         snprintf(why, whyLen, "opp 0x%llX shoot 0x%llX you 0x%llX self 0x%llX game 0x%llX types 0x%llX/0x%llX",
                  static_cast<unsigned long long>(v.opponent), static_cast<unsigned long long>(v.shooter),
                  static_cast<unsigned long long>(v.you), static_cast<unsigned long long>(self),
@@ -225,9 +232,26 @@ const char* readView(Rd&& rd, uint64_t self, View& v, char* why, size_t whyLen) 
         return "the hitting player is not one of the game's two";
     }
     v.player[0] = v.you;
-    v.player[1] = v.opponent;
-    if (v.shooterSide() < 0) return "the shooter is not one of the two players";
-    for (int i = 0; i < 2; i++) {
+    // The game object's opponent cell (+0x160) can be 0 when there is no opponent object: in the 1.0.2.1 sessions
+    // of 2026-12-29 it was 0 at every hit, +0x168/+0x170 both pointed at you, and the player shot every shot.
+    // With no opponent the shooter may be you, or 0 while the script has not set a shooter (e.g. after passing the
+    // turn); both are accepted, with no second player to check or write. If +0x160 is 0 and the shooter is another
+    // object (the script may write the shooter before the opponent cell), that shooter is checked as the opponent.
+    if (v.opponent)
+        v.player[1] = v.opponent;
+    else if (v.shooter == v.you || !v.shooter)
+        v.player[1] = 0;
+    else
+        v.player[1] = v.shooter;
+    if (v.player[1] == v.you) return "the opponent is the same object as you";
+    if (v.player[1] && v.shooterSide() < 0) {
+        snprintf(why, whyLen, "shoot 0x%llX you 0x%llX opp 0x%llX opp cell 0x%llX",
+                 static_cast<unsigned long long>(v.shooter), static_cast<unsigned long long>(v.you),
+                 static_cast<unsigned long long>(v.player[1]), static_cast<unsigned long long>(v.opponent));
+        return "the shooter is not one of the two players";
+    }
+    const int players = v.player[1] ? 2 : 1;  // the opponent may not exist yet
+    for (int i = 0; i < players; i++) {
         uint64_t t = 0, g = 0;
         if (!q(v.player[i], t) || t != typeSelf) return "the two players are not objects of one type";
         if (!q(v.player[i] + kPlayerGame, g) || g != v.game) return "a player does not point back at the game";
@@ -243,7 +267,7 @@ const char* readView(Rd&& rd, uint64_t self, View& v, char* why, size_t whyLen) 
             return "a player index is out of range";
         }
     }
-    if (v.index[0] == v.index[1]) return "the two players have the same index";
+    if (players == 2 && v.index[0] == v.index[1]) return "the two players have the same index";
     if (!rd(v.game + kGameFlags, &v.flags, 4) || !rd(v.game + kGameOver, &v.over, 1) || !d(v.game + kGameWinner, v.winner))
         return "the game's rule cells cannot be read";
     if (v.over > 1) return "the game-over cell is not 0 or 1";
@@ -291,7 +315,8 @@ inline int planBase(const View& v, Write* out, int room) {
         if (was != now && n < room) out[n++] = Write{a, w, was, now, what};
     };
     add(v.player[0] + kPlayerGroup, 4, static_cast<uint32_t>(v.group[0]), static_cast<uint32_t>(kOpen), "your group -> open");
-    add(v.player[1] + kPlayerGroup, 4, static_cast<uint32_t>(v.group[1]), static_cast<uint32_t>(kOpen), "the opponent's group -> open");
+    if (v.player[1])  // the opponent object may not exist yet
+        add(v.player[1] + kPlayerGroup, 4, static_cast<uint32_t>(v.group[1]), static_cast<uint32_t>(kOpen), "the opponent's group -> open");
     add(v.game + kGameFlags, 4, v.flags, v.flags | kGroupsOut, "game flags: bit 18 (groups given out: never)");
     if (v.ball[8].state == kOnTable)
         add(v.entry(8) + kEntryState, 4, static_cast<uint32_t>(kOnTable), static_cast<uint32_t>(kDown), "ball 8 state -> down (a normal ball)");

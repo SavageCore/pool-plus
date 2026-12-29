@@ -726,6 +726,50 @@ int main() {
         take::View v2;
         CHECK(g2.view(v2) == nullptr && take::planBase(v2, w, 3) == 3);
     }
+    {   // 1.0.2.1 sessions of 2026-12-29: the game object's opponent cell (+0x160) is 0 at the break (no opponent object yet)
+        FakeGame g;
+        g.mem.put<uint64_t>(g.game + take::kGameOpponent, 0);
+        take::View v;
+        CHECK(g.view(v) == nullptr);
+        CHECK(v.opponent == 0 && v.player[0] == g.you && v.player[1] == 0 && v.shooterSide() == 0);
+        take::Write w[take::kMaxBaseWrites];
+        int n = take::planBase(v, w, take::kMaxBaseWrites);
+        CHECK(n == 9);
+        bool oppWrite = false;
+        for (int i = 0; i < n; i++) {
+            if (w[i].addr == g.opp + take::kPlayerGroup) oppWrite = true;
+            g.mem.apply(w[i]);
+        }
+        CHECK(g.view(v) == nullptr);
+        CHECK(!oppWrite && (v.flags & take::kGroupsOut) && v.ball[8].state == take::kDown && v.ball[8].group == take::kSolids);
+        for (int i = 10; i < kBalls; i++) CHECK(v.ball[i].state == take::kSettled);
+        CHECK(g.view(v) == nullptr && take::planBase(v, w, take::kMaxBaseWrites) == 0);
+        // your group is put back to open without an opponent to write
+        g.mem.put<int32_t>(g.you + take::kPlayerGroup, take::kStripes);
+        CHECK(g.view(v) == nullptr && take::planBase(v, w, take::kMaxBaseWrites) == 1 && w[0].addr == g.you + take::kPlayerGroup &&
+              w[0].now == static_cast<uint32_t>(take::kOpen));
+        // a cleared shooter cell is accepted while there is no opponent
+        g.mem.put<uint64_t>(g.game + take::kGameShooter, 0);
+        CHECK(g.view(v) == nullptr && v.shooterSide() == -1 && v.player[1] == 0);
+        // +0x160 still 0 and the shooter holding another player object: that shooter is checked as the opponent
+        uint64_t opp = g.opp;
+        g.mem.put<uint64_t>(g.game + take::kGameShooter, opp);
+        CHECK(g.view(v) == nullptr && v.player[1] == opp && v.opponent == 0 && v.shooterSide() == 1 && v.index[1] == 0xFF);
+        // a shooter that is not a player object of this game is still refused
+        g.mem.put<uint64_t>(g.game + take::kGameShooter, g.settings);
+        CHECK(g.view(v) != nullptr);
+        // so is one whose back pointer is wrong (or whose group/index is bad)
+        g.mem.put<uint64_t>(g.game + take::kGameShooter, opp);
+        g.mem.put<uint64_t>(opp + take::kPlayerGame, g.settings);
+        CHECK(g.view(v) != nullptr);
+        g.mem.put<uint64_t>(opp + take::kPlayerGame, g.game);
+        g.mem.put<int32_t>(opp + take::kPlayerGroup, 7);
+        CHECK(g.view(v) != nullptr);
+        // with an opponent present a cleared shooter cell is still refused
+        FakeGame g3;
+        g3.mem.put<uint64_t>(g3.game + take::kGameShooter, 0);
+        CHECK(g3.view(v) != nullptr);
+    }
     {   // every layout check stands down on its own
         struct Case {
             const char* what;
